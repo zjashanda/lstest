@@ -307,8 +307,8 @@ _COMMON_ROWS = (
         'duplicate_policy': 'state_change',
         'recoverable': True,
         'raw_marker': ('uut-csk-boot.on',),
-        'prerequisites': ('RESET',),
-        'successors': ('BOOT_STRAP_OFF',),
+        'prerequisites': ('RESET', 'POWER_OFF', 'BOOT_STRAP_OFF'),
+        'successors': ('POWER_ON', 'BOOT_STRAP_OFF'),
     },
     {
         'code': 'BOOT_STRAP_OFF',
@@ -320,8 +320,8 @@ _COMMON_ROWS = (
         'duplicate_policy': 'state_change',
         'recoverable': True,
         'raw_marker': ('uut-csk-boot.off',),
-        'prerequisites': ('BOOT_STRAP_ON',),
-        'successors': ('POWER_ON',),
+        'prerequisites': ('BOOT_STRAP_ON', 'POWER_ON'),
+        'successors': ('POWER_ON', 'POWER_OFF', 'READY', 'BOOT_START'),
     },
     {
         'code': 'SERIAL_OPEN',
