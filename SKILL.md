@@ -185,3 +185,5 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/node-integration.md](references/node-integration.md)
 - [references/project-adaptation-standard.md](references/project-adaptation-standard.md)
 - [references/acceptance.md](references/acceptance.md)
+
+**结果目录语义：一次任务执行 = 一个结果目录。** 触发方启动时固定 `LSTEST_RUN_DIR` 并传给所有子进程；执行期间（换轮、单元收口、进程崩溃重启、watchdog 拉起）一律复用同一目录，不得新建 `-02/-03`；只有用户新指令（重跑/修复后执行/加需求）才另起目录。重启记 `[TASK] restart pid=<new> reason=<crash|watchdog|manual>`。详见 `references/node-integration.md`。
