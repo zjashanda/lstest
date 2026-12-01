@@ -183,7 +183,8 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/structured-event-log-v2.md](references/structured-event-log-v2.md)
 - [references/state-catalog.md](references/state-catalog.md)
 - [references/node-integration.md](references/node-integration.md)
+- [references/resilience.md](references/resilience.md)
 - [references/project-adaptation-standard.md](references/project-adaptation-standard.md)
 - [references/acceptance.md](references/acceptance.md)
 
-**结果目录语义：一次任务执行 = 一个结果目录。** 触发方启动时固定 `LSTEST_RUN_DIR` 并传给所有子进程；执行期间（换轮、单元收口、进程崩溃重启、watchdog 拉起）一律复用同一目录，不得新建 `-02/-03`；只有用户新指令（重跑/修复后执行/加需求）才另起目录。重启记 `[TASK] restart pid=<new> reason=<crash|watchdog|manual>`。详见 `references/node-integration.md`。
+**结果目录语义：一次任务执行 = 一个结果目录。** 目录按 task_id 隔离、由触发方显式指定（`--run-dir`，不要用进程级全局 `LSTEST_RUN_DIR`，同机多任务会串台）。目录稳定靠「进程不退出」而不是固定路径：读串口/解析/状态机/播报全部内部容灾，异常在循环内消化（见 `references/resilience.md`）。只有用户新指令才另起目录；进程真重启必须记 `[TASK] restart pid=<new> reason=<...>`。- **内部容灾是框架核心能力**：读串口、解析行、单元状态机、播报等长驻循环必须 `try/except + finally continue`，单行异常、时间戳越界、串口短暂掉线在循环内消化（分类为 skip / reconnect / 致命），禁止让进程因小问题退出；自愈必须记 `[ANOMALY]` 并在汇总里给 `anomalies/recovered` 计数。见 [references/resilience.md](references/resilience.md)。
