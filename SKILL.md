@@ -14,6 +14,7 @@ description: 面向新设备项目的通用测试验证与压测框架，提供�
 3. 先运行 profile fixture 与无硬件 `preflight`；未满足正式合同必须 `BLOCKED_PROFILE_CONTRACT`，不得猜测日志含义。
 4. 项目适配器持续提交 `RawLogRecord` 给 `ScenarioRuntime.submit_raw_record(...)`；不得自行解析后写 `tool.log`。
 5. 在真机授权后进行短回放/冒烟，再启动正式压测。
+6. **每轮任务结束后必须用当轮 `serial_logs/` 回填 profile**：对照 `markers/catalog.json` 通用 code 与当前 `event_rules`，补漏、纠错、去重，并在 `tool.log` 记 `[MARK] 复查 新增=n 失效=n 未认领=n`。流程见 [references/marker-backfill.md](references/marker-backfill.md)。
 
 ## 框架边界
 
@@ -174,6 +175,7 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/profile-driven-log-discovery.md](references/profile-driven-log-discovery.md)
 - [references/profile-driven-migration.md](references/profile-driven-migration.md)
 - [references/profile-schema.md](references/profile-schema.md)
+- [references/marker-backfill.md](references/marker-backfill.md)
 - [references/scenario-api.md](references/scenario-api.md)
 - [references/result-log-standard.md](references/result-log-standard.md)
 - [references/result-layout-v3.md](references/result-layout-v3.md)
