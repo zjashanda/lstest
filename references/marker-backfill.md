@@ -133,3 +133,49 @@ python -m lstest.scripts.marker_discovery \
 | 值截断 | 证据不可用 | 捕获到行尾 |
 | 规则重叠 | 同事件重复计数 | 合并规则或加负向前瞻 |
 | 用采集时间算间隔 | 节奏偏差可达数秒 | 用设备内层时间戳 |
+
+## 6. 示例：一次真实自检（NOAH-413，CSK6+HISI）
+
+### 正例（该命中且值完整）
+
+```text
+raw : [D][evs_event # client] [_client_wakeup_callback:320] wakeup data:{"rlt":[{"keyword":"HELLO HAIER","ncm":-43,"ncmThreshold":-120,...}]}
+MARK: [MARK] board1(COM10): wakeup: {"rlt":[{"keyword":"HELLO HAIER","ncm":-43,"ncmThreshold":-120,...}]}
+
+raw : [D][evs_event # miniplayer] miniplayer status: PLAYING
+MARK: [MARK] board1(COM10): playStart: PLAYING
+
+raw : [D][evs_event # miniplayer] miniplayer status: COMPLETE
+MARK: [MARK] board1(COM10): playStop: COMPLETE
+
+raw : [D][evs_event # soundplayer] offline_tts_callback, tts: 153
+MARK: [MARK] board1(COM10): playTone: 153
+```
+
+### 反例（长得像，但必须不命中）
+
+```text
+[W][evs_event # algo] keyword:HELLO HAIER            → 只能进 wakeup.keyword，不得进 intent
+[D][evs_event # PA_MGR] Refresh PA to OFF ... by "miniplayer_end"
+                                                     → 只能进 pa，不得进 playStop
+[_client_wakeup_callback:365] g_wifi_wakeup:1        → 只能进 wifiState，不得进 wakeup
+[D][evs_event # app_client] algo info: LOCAL_ASR_TIMEOUT
+                                                     → 不得进 asrResult（无 JSON）
+```
+
+### 自检结论（写进 tool.log）
+
+```text
+[TASK] profile 自检 PASS 规则=22 版本=<profile sha256> 正例=4 反例=4
+[TASK] profile 自检 FAIL 原因=<具体哪条规则命中错、哪个值被截断>
+```
+
+### 这一轮踩过的错（后续项目直接避开）
+
+| 错误 | 现象 | 修正 |
+|---|---|---|
+| `asrResult` 用宽泛 `algo info` | 值只有 `algo info` 字样 | 改为 `algo info:\s*(\{.*\})\s*$` 并解析 JSON |
+| `intent` 抓唤醒词 | `intent: HELLO HAIER` | 拆成 `keyword`；`intent` 单独正则，无命中就不写 |
+| `playStart/playStop` 判为固件不支持 | 写了 `markers_absent` | 实际是 `miniplayer status: PLAYING/COMPLETE` |
+| `dl_complete` 截断 + 端口错 | `ota download fin` 出现在 CSK_A | 捕获完整 `download complete`，来源改 HISI_C |
+| `ACTION` 塞判定 | `resp=12 verdict=wake_responded` | ACTION 只留动作；结论进 `[TASK]` |
