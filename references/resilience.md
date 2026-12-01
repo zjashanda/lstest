@@ -1,84 +1,154 @@
-# 内部容灾（框架核心能力）
+# 内部容灾与异常捕获（框架核心能力）
 
-lstest 的长驻脚本必须自己兜住小问题：单行解析失败、设备时间戳异常、串口短暂掉线，**都不能让进程退出**。进程一退，watchdog 拉起就会换 PID、换目录、断整段采集——这属于框架缺陷，不是环境问题。
+框架必须自己兜住小问题。判据只有一条：**单行坏数据、单次掉线、单个文件异常，都不能让采集进程退出**。进程一退，watchdog 拉起就换 PID、换目录、断整段采集——这是框架缺陷，不是环境问题。
 
-参考实现：`serThead.py`（串口读线程）、`otaPartitaForMidea.py`（OTA 主循环）。
+参考实现：`serThead.py` 的串口读线程（`while not stop: try/except/finally continue` + 掉线重连）、`otaPartitaForMidea.py` 的轮次循环（轮级 try/except + `finally continue` + 每轮清缓冲）。
 
-## 1. 四条硬规则
+## 1. 捕获位置必须分层（四层，缺一不可）
 
-### 规则一：长驻循环必须内层 try / finally continue
+| 层 | 位置 | 兜住什么 | 失败后果 |
+|---|---|---|---|
+| L1 进程级 | `main()` 最外层 | 未预期异常 | 记 `FATAL` + 非零退出；**只允许在这一层兜底** |
+| L2 线程/循环级 | 读串口 `while not stop` | 读失败、掉线、解码异常 | 重连或跳过，线程继续 |
+| L3 单行级 | 每行解析/正则/时间戳 | 单行脏数据 | 跳过该行，继续读下一行 |
+| L4 批次级 | `emit_markers` / `flush` / 写盘 | 写失败、编码错误 | 本批重试或降级，不中断采集 |
+
+**反模式**：只在 L1 兜底（一个坏字符杀死整轮）、或只有 L3 没有 L2（掉线后线程退出）。
+
+## 2. 异常矩阵（按类型定动作）
+
+| 异常 | 归类 | 动作 | 计数 | 升级条件 |
+|---|---|---|---|---|
+| `serial.SerialException` / `ClearCommError failed` | 可重连 | 关闭句柄 → 退避重开（1,2,4,8,16,30s，最多 10 次） | `reconnect` | 10 次仍失败 → `BLOCKED_SERIAL_LEASE` |
+| `PermissionError` / `拒绝访问`（端口被占） | 可重连 | 同上，但先退避 2s 让占用方释放 | `reconnect` | 同上 |
+| `UnicodeDecodeError` | 可恢复 | 用 `errors="replace"` 或 `ignore` 解码，保留原始字节 | `decode` | 连续 50 行 → 上报编码配置问题 |
+| `json.JSONDecodeError` | 可恢复 | 跳过该行（多行 JSON 未收齐时先缓冲，超长再丢弃） | `parse` | 连续 3 行 → 该 code 记 `INCOMPLETE` |
+| 时间戳 `ValueError` / `OSError` / `OverflowError` | 可恢复 | **降级为采集时间**，标 `ts_source=collector` | `bad_ts` | 不升级（设备时钟本就可能错） |
+| `FileNotFoundError`（日志被轮转/删除） | 可恢复 | 重新定位当前日志文件，从末尾继续 | `rotate` | 找不到 → `BLOCKED_SOURCE_ACCESS` |
+| `OSError ENOSPC`（磁盘满） | 致命 | 停止采集，落 `STOP` | `disk_full` | 立即 `BLOCKED_DISK_FULL` |
+| `KeyError` / `TypeError` / `AttributeError`（规则或代码 bug） | 致命 | **不吞掉**：记完整栈 + 该行原文，置 `BLOCKED_INTERNAL_BUG` | `internal` | 立即升级，禁止静默跳过 |
+| `re.error`（正则写错） | 加载期失败 | 加载 profile 时校验，非法规则拒载 | — | `BLOCKED_PROFILE_CONTRACT` |
+
+原则：**区分"数据脏"和"代码错"**。数据脏 → 跳过继续；代码错 → 停下来报，不许被容灾掩盖。
+
+## 3. 重试与熔断参数
+
+```text
+端口重连：最多 10 次，退避 1,2,4,8,16,30,30,... 秒；成功即重置计数
+同端口连续失败：3 次 → 熔断该端口，标 [ANOMALY] code=port_fused，不影响其它端口
+同 code 连续失败：3 次 → BLOCKED（避免无限刷同一条错误）
+全局重连过多：单任务累计 > 50 次 → NEEDS_REVIEW（链路质量存疑）
+```
+
+## 4. 自愈必须留证据，且可统计
+
+每行格式固定：
+
+```text
+[ANOMALY] code=<bad_ts|parse|decode|reconnect|rotate|port_fused> action=<skip|reconnect|degrade|fuse> attempt=<n>/<max> detail=<简报> raw=<截断原文>
+```
+
+单元汇总带计数：
+
+```text
+[TASK] R2 board1 ota_round sn=749 SUCCESS total=604.1s clock=dev anomalies=3 recovered=3 skipped=0 blocked=0
+```
+
+规则：
+
+- `anomalies == recovered + skipped + blocked`，对不上说明有异常被吞；
+- 采集缺口必须显式记起止时间与丢失行/字节，**不许让"看起来连续"掩盖空洞**；
+- 自愈不得把真实故障刷成 PASS。
+
+## 5. 代码模板
+
+### 读循环（L2）
 
 ```python
 while not stop:
     try:
-        line = readline()
-        process(line)
-    except Exception as exc:          # 解析、正则、时间戳、编码都可能抛
-        log_anomaly(exc, raw=line)    # 记录原文，便于事后复现
+        chunk = port.read(rx_size)
+        handle(chunk)
+    except (SerialException, PermissionError, OSError) as exc:
+        if not reconnect(port, exc):        # 内部含退避与 10 次上限
+            block("BLOCKED_SERIAL_LEASE", exc)
+            break
+    except Exception as exc:                # 只在这一层兜底，必须记录
+        anomaly("internal", exc, raw=None)
     finally:
-        continue                      # 关键：无论成败都继续，线程不死
+        continue
 ```
 
-- 顶层不允许出现 `while True: xxx()` 这种无保护写法；
-- `finally: continue` 是兜底，保证异常不打断循环。
-
-### 规则二：异常必须分类处理，不能一刀切
-
-| 类别 | 判定 | 动作 |
-|---|---|---|
-| 可恢复 | 单行解析失败、正则异常、编码异常、时间戳越界 | 记 `[ANOMALY] action=skip`，跳过该行继续 |
-| 可重连 | `SerialException`、`PermissionError`、`拒绝访问` | 有限重试（如 10×1s）重开端口；成功则继续 |
-| 致命 | 磁盘满、证据目录不可写、任务 lease 丢失、用户停止 | 置 `stop`，按 `BLOCKED_*` 报告 |
-
-禁止：任何异常一律 `raise`；也禁止一律吞掉不记录。
-
-### 规则三：外部数据先校验再使用
-
-设备时间戳、长度字段、解析出的数值都要做范围校验，越界时**降级而不是抛异常**：
+### 单行解析（L3）
 
 ```python
-ts = parse_device_ts(raw)                     # 可能得到 1970 或 2100+
-if not (2020 <= ts.year <= 2100):
-    ts = collected_at                          # 降级为采集时间
-    ts_source = "collector"                    # 并在日志里标注
+for line in chunk.splitlines():
+    try:
+        hit = extractor.match(role, port, line)
+        ts, src = safe_ts(line)
+        emit(hit, ts, src)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        anomaly("parse", exc, raw=line)
+        continue
+    except (KeyError, TypeError):
+        raise                               # 代码错，交给 L1 报 BLOCKED_INTERNAL_BUG
 ```
 
-典型事故：设备打出异常时间戳 → `datetime.fromtimestamp()` 抛 `OSError` → marker 进程崩溃 → 采集空窗 10 分钟。
+### 时间戳（L3）
 
-### 规则四：每轮清状态，防跨轮污染
-
-单元/轮次开始前重置本轮缓冲（正则结果、临时标记、去重窗口），参考 `cleanRegexResultBuff()`。
-
-## 2. 自愈必须留证据
-
-每次自愈写一行，便于统计与复盘：
-
-```text
-[ANOMALY] code=TS_OUT_OF_RANGE action=degrade detail=device_ts=1970-01-01 raw=<截断原文>
-[ANOMALY] code=SERIAL_READ_ERROR action=reconnect attempt=3/10 port=COM10 err=ClearCommError
-[ANOMALY] code=RULE_PARSE_ERROR action=skip code=asrResult raw=<截断原文>
+```python
+def safe_ts(line, collected_at):
+    m = INNER_TS.search(line)
+    if m:
+        try:
+            ts = datetime.fromisoformat(m.group(1))
+            if 2020 <= ts.year <= 2100:
+                return ts, "device"
+            anomaly("bad_ts", None, detail="out_of_range", raw=m.group(1))
+        except (ValueError, OSError, OverflowError):
+            anomaly("bad_ts", None, detail="unparsable", raw=m.group(1))
+    return collected_at, "collector"
 ```
 
-单元汇总里带自愈计数：`[TASK] ... anomalies=3 recovered=3`。
+### 进程级兜底（L1）
 
-## 3. 自愈不等于掩盖
+```python
+def main() -> int:
+    try:
+        return run()
+    except Exception:
+        logger.exception("FATAL")
+        return 2
+```
 
-- 同一 code 连续失败达到阈值（建议 3 次）→ 升级为 `BLOCKED_*` 并停止该端口；
-- 自愈期间的采集缺口必须显式记录（起止时间、丢失字节/行数），不得让"看起来连续"掩盖空洞；
-- 不允许用自愈把真实设备故障刷成 PASS。
+## 6. 禁止事项
 
-## 4. 与单实例、目录的关系
+| 禁止 | 原因 |
+|---|---|
+| `except: pass` / `except Exception: pass` | 异常被吞，事后无法定位 |
+| 裸 `except:`（含 KeyboardInterrupt） | 连停止信号都被吃掉 |
+| 用 `try/except` 兜住逻辑 bug（KeyError/TypeError） | 把代码缺陷伪装成"数据脏" |
+| 只重试不计数、不设上限 | 死循环刷屏，掩盖故障 |
+| 自愈后不写 `[ANOMALY]` | 无法统计，无法复盘 |
+| 时间戳越界直接抛异常 | 真实事故：marker 崩溃、采集断 626 秒 |
 
-- **单实例**：PID 锁 + 心跳文件；watchdog 只在进程确实不存在时拉起，绝不重复启动；
-- **目录**：进程不退出 → 同一目录持续追加；真重启才可能新建目录，必须记 `[TASK] restart pid=<new> reason=<crash|watchdog|manual>`；
-- 目录归属按 task_id 隔离，**不要用进程级全局环境变量**指定目录（同机多任务会串台）。
+## 7. 测试要求（必须可离线验证）
 
-## 5. 自检清单（每轮结束前）
+| 用例 | 断言 |
+|---|---|
+| 假串口连续抛 `SerialException` 3 次后恢复 | 进程不退出；`reconnect` 计数=3；恢复后继续产出行；未误报 BLOCKED |
+| 注入 `2026-00-00` 时间戳 | `[ANOMALY] code=bad_ts action=degrade`；PID 不变；后续行正常；`ts_source=collector` |
+| 注入半截 JSON | 跳过该行；`parse` 计数 +1；后续行正常 |
+| 写盘不可用 | `BLOCKED_DISK_FULL`，且不继续吞数据 |
+| profile 非法正则 | 加载期拒载，`BLOCKED_PROFILE_CONTRACT` |
+
+## 8. 自检清单（每轮结束前）
 
 | 检查 | 通过标准 |
 |---|---|
-| 进程存活 | 整轮无退出；若有重启，有 `restart` 记录且原因明确 |
-| 自愈计数 | `anomalies` 与 `recovered` 相等，或未恢复项已升级 `BLOCKED` |
-| 缺口可见 | 有断流则记录起止与行数/字节数 |
-| 数据校验 | 时间戳越界已降级并标注 `ts_source` |
-| 未掩盖 | 没有把异常当正常判定 |
+| 进程 | 整轮无退出；有重启则带 `[TASK] restart` 与原因 |
+| 计数闭合 | `anomalies == recovered + skipped + blocked` |
+| 缺口可见 | 断流有起止时间与丢失量 |
+| 数据校验 | 时间戳越界已降级并标 `ts_source` |
+| 未掩盖 | 没有异常被当成正常判定 |
+| 分类正确 | 代码 bug 走 BLOCKED，不是被 skip |
