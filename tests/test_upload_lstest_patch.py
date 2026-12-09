@@ -79,6 +79,35 @@ class BuildManifestTest(unittest.TestCase):
                     files=[], checks={"x": 1}, log_sample=["a"], log_sample_note="", root=Path(tmp),
                 )
 
+    def test_document_does_not_require_execution_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = self._file(root, "docs/test-plan.md", "# plan\n")
+            manifest, _ = up.build_manifest(
+                node="halley", task="", run="", base_commit="", base_version="",
+                files=[target], checks={}, log_sample=[], log_sample_note="",
+                root=root, topic="test-plan", source_kind="document",
+            )
+            self.assertEqual(manifest["source_kind"], "document")
+            self.assertEqual(manifest["base_commit"], up.NA_BASE_COMMIT)
+            self.assertEqual(manifest["checks_note"], "NA-CHECKS-NOT-APPLICABLE")
+            self.assertEqual(manifest["subject_key"], "AUTO-DOCUMENT-TEST-PLAN")
+            self.assertEqual(manifest["task_id"], up.NA_TASK)
+
+    def test_skill_accepts_source_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = self._file(root, "03-scripts/SKILL.md", "# skill\n")
+            manifest, _ = up.build_manifest(
+                node="halley", task="NOAH-9001", run="", base_commit="", base_version="",
+                files=[target], checks={}, log_sample=[], log_sample_note="",
+                root=root, source_kind="skill",
+                extra={"source_ref": "repo/skills/ota", "skill_name": "ota"},
+            )
+            self.assertEqual(manifest["source_kind"], "skill")
+            self.assertEqual(manifest["source_ref"], "repo/skills/ota")
+            self.assertEqual(manifest["skill_name"], "ota")
+
 
 class LogSampleTest(unittest.TestCase):
     def test_limits_to_fifty_lines(self):
