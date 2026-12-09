@@ -1,0 +1,36 @@
+{
+  "schema": "midea.csk7-hisi-ota.v1",
+  "project": {
+    "name": "midea",
+    "board_family": "venusA",
+    "csk_variant": "CSK7",
+    "hisi_variant": "HiSi/WS63",
+    "ota_args": ["-t", "OTALOOP", "-b", "5", "-e", "sit"]
+  },
+  "node": {
+    "name": "pvm1003",
+    "runtime_id": "REPLACE_WITH_CURRENT_RUNTIME",
+    "tool_pins": {
+      "lstest": "48512bff1f3f54a7e2bd40ed9c9d7258e6249246",
+      "burner": "65644d9a2046c593291d832d65a0aa1bfa4fd379",
+      "device_io": "09061d9fa85e9b888900ddde9a916da4c79d6a50"
+    }
+  },
+  "device": {"selector": "REPLACE_FROM_DEVICE_IO", "sn": "REPLACE_FROM_PREFLIGHT"},
+  "ports": {"control": "REPLACE_FROM_DEVICE_IO", "csk": "REPLACE_FROM_DEVICE_IO", "ws63": "REPLACE_FROM_DEVICE_IO"},
+  "assets": {
+    "csk": {"uri": "REPLACE_WITH_CURRENT_ASSET_URI", "bytes": 0, "sha256": "", "md5": ""},
+    "hisi": {"uri": "REPLACE_WITH_CURRENT_ASSET_URI", "bytes": 0, "sha256": "", "md5": ""},
+    "ota": {"uri": "REPLACE_WITH_CURRENT_ASSET_URI", "bytes": 0, "sha256": "", "md5": ""}
+  },
+  "cloud": {"environment": "SIT", "firmware_ver": "REPLACE_FROM_LIVE_QUERY", "md5": "REPLACE_FROM_LIVE_QUERY", "url": "REPLACE_FROM_LIVE_QUERY", "device_binding": "REPLACE_FROM_LIVE_QUERY"},
+  "execution": {"hidden_noninteractive": false, "supervisor_run_id": null, "timeout_sec": 0, "log_dir": "REPLACE_WITH_TASK_LOG_DIR"},
+  "assertions": {
+    "csk7_markers": ["CONNECT WITH ROM SUCCESS", "MD5 CHECK SUCCESS", "FLASH DOWNLOAD SUCCESS"],
+    "hisi_burn_success": "8/8 optLog parts plus tool evidence",
+    "post_burn_build_info_match": true,
+    "ota_download_success": true,
+    "ota_update_success": true,
+    "mspeech_online": true
+  }
+}
