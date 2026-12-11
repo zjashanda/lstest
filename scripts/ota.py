@@ -59,6 +59,7 @@ DEFAULT_MARKER_CODES: dict[str, str] = {
     "download_progress": "otaDownload",
     "download_done": "otaDownloadDone",
     "ota_done": "otaDone",
+    "cloud_version": "otaCheck",
     "online": "asrOnline",
     "version": "version",
     "boot_reason": "bootReason",
@@ -83,6 +84,10 @@ DEFAULT_FINISH: dict[str, Any] = {
     "cleanup_timeout_s": 10.0,
     "progress_sample_percent": 10,
     "progress_sample_interval_s": 30.0,
+    "post_success_loop_policy": "fail_unknown",
+    "power_off_after_known_loop": False,
+    "safe_state_timeout_s": 10.0,
+    "safe_state_ack_patterns": [r"switch_idx1_set:\s*0"],
     "cleanup_ack_patterns": [
         r"^\s*OK\s*$",
         r"clear\s+ota_loop.*(?:success|ok)",
@@ -275,6 +280,13 @@ def load_ota_profile(path: Path | str) -> OtaProfile:
     raw_finish = payload.get("finish")
     if isinstance(raw_finish, Mapping):
         finish.update(dict(raw_finish))
+    if (
+        str(finish.get("post_success_loop_policy") or "") == "allow_known_cloud_version_mismatch"
+        and "cloud_version" not in markers
+    ):
+        raise OtaBlocked(
+            "OTA profile enables allow_known_cloud_version_mismatch but has no cloud_version marker"
+        )
 
     timings = dict(DEFAULT_TIMINGS)
     raw_timings = payload.get("timings")
@@ -427,6 +439,10 @@ class OtaState:
     boot_reasons: list[str] = field(default_factory=list)
     asserts: list[str] = field(default_factory=list)
     versions: list[str] = field(default_factory=list)
+    cloud_versions: list[str] = field(default_factory=list)
+    ota_urls: list[str] = field(default_factory=list)
+    first_ota_url: str = ""
+    last_ota_url: str = ""
     envs: list[str] = field(default_factory=list)
     signals: list[OtaSignal] = field(default_factory=list)
 
@@ -465,6 +481,12 @@ class OtaState:
         self.signals.append(signal)
         name, value = signal.name, signal.value
         if name == "ota_start":
+            url = str(value or "").strip()
+            if url:
+                self.ota_urls.append(url)
+                self.last_ota_url = url
+                if not self.first_ota_url:
+                    self.first_ota_url = url
             if not self.ota_started:
                 self.ota_started = True
                 self.start_source = "ota_start"
@@ -519,6 +541,9 @@ class OtaState:
         elif name == "version":
             if value:
                 self.versions.append(value)
+        elif name == "cloud_version":
+            if value:
+                self.cloud_versions.append(value)
         elif name == "env":
             if value:
                 self.envs.append(value)
@@ -862,43 +887,145 @@ class OtaRunner:
             "evidence": list(dict.fromkeys(evidence)),
         }
 
-    def _quiet_window(self) -> dict[str, Any]:
+    def _safe_state_after_known_loop(self) -> dict[str, Any]:
+        """Power the bench off and require the control-line acknowledgement."""
+        if self.capture is None or self.artifacts is None:
+            raise OtaBlocked("serial capture is not attached")
+        commands = self.profile.command("power_off")
+        if not commands:
+            return {
+                "ok": False,
+                "state": "unconfirmed",
+                "reason": "profile has no power_off command",
+                "evidence": [],
+            }
+        self._drain()
+        for command in commands:
+            self._write("control", command, action="known_loop_safe_off")
+            self.sleep(float(self.profile.timings.get("command_gap_s", 0.5)))
+        patterns = self._finish_patterns("safe_state_ack_patterns")
+        timeout_s = max(0.0, _as_float(self.profile.finish.get("safe_state_timeout_s"), 10.0))
+        deadline = self.clock() + timeout_s
+        state = "unconfirmed"
+        reason = "safe-state timeout without switch_idx1_set acknowledgement"
+        evidence: list[str] = []
+        while self.clock() < deadline:
+            events, _ = self._drain()
+            for event in events:
+                if any(pattern.search(event.line) for pattern in patterns):
+                    state = "acked"
+                    reason = f"safe-state acknowledgement: {event.line[:120]}"
+                    evidence.append(self._evidence(event))
+                    break
+            if state == "acked":
+                break
+            self.sleep(float(self.profile.timings.get("poll_s", 0.2)))
+        if state != "acked":
+            events, _ = self._drain()
+            for event in events:
+                if any(pattern.search(event.line) for pattern in patterns):
+                    state = "acked"
+                    reason = f"safe-state acknowledgement: {event.line[:120]}"
+                    evidence.append(self._evidence(event))
+                    break
+        return {
+            "ok": state == "acked",
+            "state": state,
+            "reason": reason,
+            "timeout_s": timeout_s,
+            "evidence": list(dict.fromkeys(evidence)),
+        }
+
+    def _quiet_window(self, baseline_version: str, final_version: str) -> dict[str, Any]:
         seconds = max(0.0, _as_float(self.profile.finish.get("quiet_window_s"), 120.0))
         if self.state is None:
-            return {"ok": False, "seconds": seconds, "auto_loop": False, "reason": "state missing", "evidence": []}
-        auto_loop = False
-        evidence: list[str] = []
+            return {"ok": False, "seconds": seconds, "auto_loop": False, "known": False,
+                    "reason": "state missing", "evidence": []}
+        state = self.state
+        loop_signal: OtaSignal | None = None
         seen_done = False
-        for signal in self.state.signals[self.state.start_signal_index + 1:]:
+        evidence: list[str] = []
+        for signal in state.signals[state.start_signal_index + 1:]:
             if signal.name == "ota_done":
                 seen_done = True
             elif seen_done and signal.name == "ota_start":
-                auto_loop = True
+                loop_signal = signal
                 evidence.append(signal.evidence)
-        baseline = len(self.state.signals)
+                break
+        baseline = len(state.signals)
         self._drain()
+        if loop_signal is None:
+            for signal in state.signals[baseline:]:
+                if signal.name == "ota_done":
+                    seen_done = True
+                elif seen_done and signal.name == "ota_start":
+                    loop_signal = signal
+                    evidence.append(signal.evidence)
+                    break
         deadline = self.clock() + seconds
-        while self.clock() < deadline:
+        while loop_signal is None and self.clock() < deadline:
             _, signals = self._drain()
             for signal in signals:
-                if signal.name == "ota_start":
-                    auto_loop = True
+                if signal.name == "ota_done":
+                    seen_done = True
+                elif seen_done and signal.name == "ota_start":
+                    loop_signal = signal
                     evidence.append(signal.evidence)
-            if auto_loop:
+                    break
+            if loop_signal is not None:
+                # Drain the same serial batch so a cloud-version line that
+                # follows the duplicate start is retained in the ledger.
+                self._drain()
                 break
             self.sleep(float(self.profile.timings.get("poll_s", 0.2)))
-        if not auto_loop:
+        if loop_signal is None:
             self._drain()
-            for signal in self.state.signals[baseline:]:
-                if signal.name == "ota_start":
-                    auto_loop = True
+            for signal in state.signals[baseline:]:
+                if signal.name == "ota_done":
+                    seen_done = True
+                elif seen_done and signal.name == "ota_start":
+                    loop_signal = signal
                     evidence.append(signal.evidence)
+                    break
+
+        auto_loop = loop_signal is not None
+        loop_url = str(loop_signal.value or "").strip() if loop_signal is not None else ""
+        first_url = str(state.first_ota_url or "").strip()
+        cloud_version = state.cloud_versions[-1] if state.cloud_versions else ""
+        expected = self.config.expected_version
+        url_matches = bool(first_url and loop_url and first_url == loop_url)
+        cloud_differs = bool(cloud_version) and not version_matches(cloud_version, expected)
+        baseline_matches = version_matches(baseline_version, expected)
+        final_matches = version_matches(final_version, expected)
+        policy = str(self.profile.finish.get("post_success_loop_policy") or "")
+        known = bool(
+            auto_loop
+            and policy == "allow_known_cloud_version_mismatch"
+            and url_matches
+            and cloud_differs
+            and baseline_matches
+            and final_matches
+        )
+        if not auto_loop:
+            reason = "quiet window maintained"
+        elif known:
+            reason = "KNOWN_CLOUD_VERSION_MISMATCH_LOOP"
+        else:
+            reason = "AUTO_LOOP_AFTER_PASS"
         return {
-            "ok": not auto_loop,
+            "ok": (not auto_loop) or known,
             "seconds": seconds,
             "auto_loop": auto_loop,
-            "reason": "AUTO_LOOP_AFTER_PASS" if auto_loop else "quiet window maintained",
+            "known": known,
+            "reason": reason,
             "new_ota_starts": 1 if auto_loop else 0,
+            "first_url": first_url,
+            "loop_url": loop_url,
+            "url_matches": url_matches,
+            "cloud_version": cloud_version,
+            "cloud_version_differs": cloud_differs,
+            "baseline_version_matches": baseline_matches,
+            "final_version_matches": final_matches,
             "evidence": list(dict.fromkeys(evidence)),
         }
 
@@ -1100,9 +1227,21 @@ class OtaRunner:
         cleanup = {"state": "skipped", "ok": True, "reason": "OTA did not start", "evidence": []}
         if self.state.ota_started:
             cleanup = self._cleanup_loop_guard()
-        quiet = {"ok": True, "seconds": 0.0, "auto_loop": False, "reason": "quiet window skipped", "new_ota_starts": 0, "evidence": []}
+        quiet = {"ok": True, "seconds": 0.0, "auto_loop": False, "known": False,
+                 "reason": "quiet window skipped", "new_ota_starts": 0, "evidence": []}
         if self.state.ota_started and self.state.ota_done and self.state.online:
-            quiet = self._quiet_window()
+            quiet = self._quiet_window(baseline_version, final_version)
+        safe_state = {"ok": True, "state": "skipped", "reason": "known loop policy not triggered", "evidence": []}
+        if quiet.get("known"):
+            if bool(self.profile.finish.get("power_off_after_known_loop", False)):
+                safe_state = self._safe_state_after_known_loop()
+            else:
+                safe_state = {
+                    "ok": True,
+                    "state": "skipped",
+                    "reason": "known loop policy does not require power-off",
+                    "evidence": [],
+                }
 
         started = self.state.ota_started
         registry.add(
@@ -1161,7 +1300,15 @@ class OtaRunner:
             reason=str(quiet.get("reason") or ""),
             seconds=quiet.get("seconds"),
             new_ota_starts=quiet.get("new_ota_starts", 0),
+            known=bool(quiet.get("known")),
+            cloud_version=quiet.get("cloud_version", ""),
             evidence=quiet.get("evidence") or [],
+        )
+        finish_gate.require(
+            "safe_state", bool(safe_state.get("ok")),
+            reason=str(safe_state.get("reason") or ""),
+            state=safe_state.get("state"),
+            evidence=safe_state.get("evidence") or [],
         )
         finish_gate.require(
             "device_events", self.device_event_count > 0,
@@ -1203,6 +1350,7 @@ class OtaRunner:
             *self.evidence.references(),
             *(cleanup.get("evidence") or []),
             *(quiet.get("evidence") or []),
+            *(safe_state.get("evidence") or []),
         ]))
         facts = {
             "scenario": "ota",
@@ -1237,6 +1385,11 @@ class OtaRunner:
             "finish_checks": [dict(item) for item in finish_gate.records],
             "cleanup": cleanup,
             "quiet_window": quiet,
+            "safe_state": safe_state,
+            "cloud_versions": self.state.cloud_versions,
+            "first_ota_url": self.state.first_ota_url,
+            "last_ota_url": self.state.last_ota_url,
+            "known_cloud_mismatch": bool(quiet.get("known")),
             "device_events": self.device_event_count,
             "device_event_first_at": self.device_event_times[0] if self.device_event_times else "",
             "device_event_last_at": self.device_event_times[-1] if self.device_event_times else "",
@@ -1300,6 +1453,11 @@ class OtaRunner:
                 "evidence_by_marker": facts.get("evidence_by_marker") or {},
                 "cleanup": facts.get("cleanup") or {},
                 "quiet_window": facts.get("quiet_window") or {},
+                "safe_state": facts.get("safe_state") or {},
+                "cloud_versions": facts.get("cloud_versions") or [],
+                "first_ota_url": facts.get("first_ota_url") or "",
+                "last_ota_url": facts.get("last_ota_url") or "",
+                "known_cloud_mismatch": bool(facts.get("known_cloud_mismatch")),
             })
         return {
             "scenario": "ota",
@@ -1605,12 +1763,15 @@ def render_ota_summary_md(summary: Mapping[str, Any]) -> str:
             )
         cleanup = item.get("cleanup") if isinstance(item.get("cleanup"), Mapping) else {}
         quiet = item.get("quiet_window") if isinstance(item.get("quiet_window"), Mapping) else {}
+        safe_state = item.get("safe_state") if isinstance(item.get("safe_state"), Mapping) else {}
         lines.extend([
             "",
             "### 收尾",
             "",
             f"- cleanup：`{_md_cell(cleanup.get('state') or '-')}`；{_md_cell(cleanup.get('reason') or '-')}",
             f"- 静默窗口：`{_md_cell(quiet.get('seconds') if quiet.get('seconds') is not None else '-')}` 秒；结果 `{'PASS' if quiet.get('ok') else 'FAIL'}`；新增 OTA 开始 `{quiet.get('new_ota_starts', 0)}` 次；{_md_cell(quiet.get('reason') or '-')}",
+            f"- 云端版本：`{_md_cell(quiet.get('cloud_version') or (item.get('cloud_versions') or ['-'])[-1])}`；已知版本不一致回环 `{bool(item.get('known_cloud_mismatch'))}`",
+            f"- 安全收尾：`{_md_cell(safe_state.get('state') or '-')}`；结果 `{'PASS' if safe_state.get('ok') else 'FAIL'}`；{_md_cell(safe_state.get('reason') or '-')}",
             "",
             "### 证据聚合",
             "",

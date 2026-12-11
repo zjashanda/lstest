@@ -53,6 +53,41 @@ def catalog_codes(repo_root: Path) -> set[str]:
     return {str(item.get("code")) for item in payload.get("markers", []) if item.get("code")}
 
 
+def profile_marker_names(repo_root: Path, task_dir: Path | None = None) -> set[str]:
+    """Return logical marker names declared by OTA profiles.
+
+    Profiles intentionally use readable snake_case names (``ota_start``) while
+    ``markers/catalog.json`` stores the cross-project camelCase vocabulary.
+    Both are valid in ``tool.log``; only names present in neither place are
+    typos.
+    """
+    roots: list[Path] = [repo_root / "profiles"]
+    if task_dir is not None:
+        roots.extend([
+            task_dir / "work" / "profiles",
+            task_dir / "assets",
+            task_dir / "lstest" / "profiles",
+        ])
+    names: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        candidates = root.glob("profile*.json") if root.name == "assets" else root.rglob("*.json")
+        for path in candidates:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            markers = payload.get("markers") if isinstance(payload, dict) else None
+            if isinstance(markers, dict):
+                names.update(str(key) for key in markers if str(key).strip())
+    return names
+
+
+def known_marker_codes(repo_root: Path, task_dir: Path | None = None) -> set[str]:
+    return catalog_codes(repo_root) | profile_marker_names(repo_root, task_dir)
+
+
 def check_layout(gate: Gate, task_dir: Path) -> Path | None:
     result = task_dir / "result"
     if not result.is_dir():
@@ -74,7 +109,9 @@ def check_run_items(gate: Gate, run_dir: Path) -> None:
     missing = [name for name in CORE_ITEMS if name not in actual]
     if missing:
         gate.error("MISSING_ITEMS", f"运行目录缺六项中的: {', '.join(missing)}", "补齐后重新收尾")
-    allowed = set(CORE_ITEMS) | {"burn_logs", "task.json", "STOP", "events", "reports"}
+    allowed = set(CORE_ITEMS) | {
+        "burn_logs", "task.json", "STOP", "events", "reports", "gate.json",
+    }
     unexpected = actual - allowed
     if unexpected:
         gate.error("EXTRA_ITEMS", f"运行目录存在非标准产物: {', '.join(sorted(unexpected))}",
@@ -220,13 +257,24 @@ def require_pass(run_dir: Path) -> list[str]:
 
 
 
-CONTINUOUS_HINTS = ("monitor", "ota", "continuous", "soak", "long_run", "longrun")
+CONTINUOUS_HINTS = ("monitor", "continuous", "soak", "long_run", "longrun")
 
 
 def _is_continuous(task_dir: Path, run_dir: Path | None) -> bool:
     work = task_dir / "work"
     if (work / "cumulative.json").is_file():
         return True
+    for state_file in work.glob("longrun_*.state.json"):
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        target = state.get("target_rounds")
+        duration = state.get("target_duration_s")
+        if isinstance(target, int) and target > 1:
+            return True
+        if duration not in (None, "", 0, 0.0):
+            return True
     if run_dir is not None:
         manifest = run_dir / "task.json"
         if manifest.is_file():
@@ -234,8 +282,17 @@ def _is_continuous(task_dir: Path, run_dir: Path | None) -> bool:
                 payload = json.loads(manifest.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 payload = {}
-            blob = json.dumps(payload, ensure_ascii=False).lower()
-            if any(hint in blob for hint in CONTINUOUS_HINTS):
+            inputs = payload.get("inputs") if isinstance(payload.get("inputs"), dict) else {}
+            if inputs.get("continuous") is True:
+                return True
+            rounds = inputs.get("rounds")
+            if isinstance(rounds, int) and rounds > 1:
+                return True
+            mode = " ".join(str(value or "") for value in (
+                inputs.get("scenario"), inputs.get("mode"),
+                (payload.get("task") or {}).get("mode"), payload.get("mode"),
+            )).lower()
+            if any(hint in mode for hint in CONTINUOUS_HINTS):
                 return True
     return False
 
@@ -314,7 +371,7 @@ def run_gate(task_dir: Path, run_dir: Path | None = None, repo_root: Path | None
         check_run_items(gate, target)
         check_tool_log(gate, target)
         check_task_json(gate, task_dir, target)
-        check_marker_codes(gate, target, catalog_codes(repo))
+        check_marker_codes(gate, target, known_marker_codes(repo, task_dir))
         check_cases_results(gate, target)
         check_serial(gate, target)
     check_longrun(gate, task_dir)

@@ -51,15 +51,45 @@ def _no_window_flags() -> int:
     """Windows 下禁止子进程创建控制台窗口。"""
     return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
-def parse_ports(values: list[str], baudrate: int) -> list[dict[str, object]]:
-    result = []
+def parse_ports(
+    values: list[str],
+    baudrate: int,
+    profile: DeviceProfile | None = None,
+) -> list[dict[str, object]]:
+    """Parse ``role=COMx`` and legacy ``COMx:role`` port arguments.
+
+    A role declared by the profile carries its own baudrate.  The explicit
+    ``--baudrate`` remains the fallback for un-roled ports and for legacy
+    callers that do not pass a profile.
+    """
+    profile_rates: dict[str, int] = {}
+    if profile is not None:
+        for entry in profile.ports:
+            role = str(entry.get("role") or "").strip()
+            rate = int(entry.get("baudrate") or 0)
+            if role and rate > 0:
+                profile_rates[role] = rate
+    result: list[dict[str, object]] = []
     for value in values:
-        parts = value.split(":")
-        port = parts[0].strip()
-        role = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("port cannot be empty")
+        if "=" in text:
+            role, port = text.split("=", 1)
+        elif ":" in text:
+            port, role = text.split(":", 1)
+        else:
+            port, role = text, ""
+        port, role = port.strip(), role.strip()
         if not port:
             raise ValueError("port cannot be empty")
-        result.append({"port": port, "role": role, "baudrate": baudrate})
+        resolved_baudrate = baudrate or profile_rates.get(role, 0)
+        if resolved_baudrate <= 0:
+            label = f"role '{role}'" if role else "un-roled port"
+            raise ValueError(
+                f"--baudrate must be positive for {label}: profile declares no baudrate"
+            )
+        result.append({"port": port, "role": role or None, "baudrate": resolved_baudrate})
     return result
 
 
@@ -549,10 +579,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
             return 0 if str(payload.get("status")) in {"PASS", "EXPECTED"} else 2
-        if args.baudrate <= 0 and args.port:
-            raise ValueError("--baudrate must be positive when ports are supplied")
-        ports = parse_ports(args.port, args.baudrate) if args.port else []
         profile = DeviceProfile.load(args.profile)
+        ports = parse_ports(args.port, args.baudrate, profile) if args.port else []
         snapshot_block = None
         snapshot_path = getattr(args, "device_snapshot", None)
         if snapshot_path is not None:

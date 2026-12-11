@@ -59,6 +59,10 @@
       "pattern": "(OTA update success)",
       "roles": ["csk"]
     },
+    "cloud_version": {
+      "pattern": "\"firmwareVer\"\\s*:\\s*\"([0-9][0-9A-Za-z._-]*)\"",
+      "roles": ["csk"]
+    },
     "online": {
       "pattern": "(MSpeech ONLINE)",
       "roles": ["csk"]
@@ -103,6 +107,10 @@
     "cut_download_max_s": 150.0,
     "cut_upgrade_min_s": 10.0,
     "cut_upgrade_max_s": 70.0
+  },
+  "finish": {
+    "post_success_loop_policy": "allow_known_cloud_version_mismatch",
+    "power_off_after_known_loop": true
   },
   "normal_boot_reasons": ["POWER|HWPIN 0x03", "REBOOT 0x60", "POWER (0x0)"],
   "provenance": {

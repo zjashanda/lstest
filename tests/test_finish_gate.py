@@ -51,6 +51,42 @@ class FinishGateTests(unittest.TestCase):
         report = self.gate(task)
         self.assertTrue(report["ok"], report["errors"])
 
+    def test_gate_json_is_an_allowed_run_artifact(self):
+        task = build_task(self.root)
+        (task / "result" / "202611251200" / "gate.json").write_text(
+            json.dumps({"ok": True}), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertNotIn("EXTRA_ITEMS", codes)
+
+    def test_profile_logical_marker_is_allowed(self):
+        task = build_task(self.root, marker="ota_start")
+        profile_dir = self.repo / "profiles" / "venusws63"
+        profile_dir.mkdir(parents=True)
+        (profile_dir / "ota.json").write_text(json.dumps({
+            "profile_id": "venusws63",
+            "markers": {"ota_start": {"pattern": "ota_downloader", "roles": ["csk"]}},
+        }), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertNotIn("UNKNOWN_MARKER_CODE", codes)
+
+    def test_single_round_ota_does_not_require_cumulative(self):
+        task = build_task(self.root)
+        (task / "result" / "202611251200" / "task.json").write_text(json.dumps({
+            "task": {"task_id": "NOAH-999", "status": "PASS"},
+            "inputs": {"mode": "ota", "scenario": "ota", "rounds": 1},
+        }), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertNotIn("NO_CUMULATIVE_LEDGER", codes)
+
+    def test_continuous_ota_still_requires_cumulative(self):
+        task = build_task(self.root)
+        (task / "result" / "202611251200" / "task.json").write_text(json.dumps({
+            "task": {"task_id": "NOAH-999", "status": "PASS"},
+            "inputs": {"mode": "ota_continuous_monitor", "rounds": 1},
+        }), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("NO_CUMULATIVE_LEDGER", codes)
+
     def test_bare_marker_fails(self):
         task = build_task(self.root, bare=True)
         codes = {e["code"] for e in self.gate(task)["errors"]}

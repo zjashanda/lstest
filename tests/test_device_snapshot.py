@@ -186,6 +186,17 @@ class DeviceSnapshotCliTests(unittest.TestCase):
             "capabilities": [], "required_for": [], "device": None,
         }])
 
+    def test_role_equals_without_baudrate_uses_profile_rate(self):
+        profile = self._profile()
+        code, out, err = self._run([
+            "preflight", "--profile", str(profile), "--port", "ap=COM99",
+        ])
+        self.assertEqual(code, 0, err)
+        ports = json.loads(out)["connection"]["ports"]
+        self.assertEqual(ports[0]["port"], "COM99")
+        self.assertEqual(ports[0]["role"], "ap")
+        self.assertEqual(ports[0]["baudrate"], 921600)
+
     def test_without_flag_empty_ports_profile_stays_empty(self):
         profile = self._profile([])
         code, out, err = self._run(["preflight", "--profile", str(profile)])

@@ -294,6 +294,31 @@ class _SimDeviceAutoLoop(_SimDevice):
             replies.put(b"ota_downloader] http://example.test/ota-loop.bin len 1024\n")
 
 
+class _SimDeviceKnownCloudLoop(_SimDevice):
+    """Same-URL reinstall caused only by stale cloud firmware metadata."""
+
+    def __init__(self):
+        super().__init__()
+        self.loop_emitted = False
+
+    def handle(self, port: str, command: str, replies: queue.Queue) -> None:
+        if port == "COM23" and command == "uut-switch1.off":
+            replies.put(b"switch_idx1_set: 0\n")
+            return
+        super().handle(port, command, replies)
+        if port == "COM22" and command == "flash.clear ota_loop" and self.online_sent and not self.loop_emitted:
+            self.loop_emitted = True
+            replies.put(b'MSpeech Cloud {"firmwareVer":"35.03.01.01.45.26.10.04.00.96"}\n')
+            replies.put(b"ota_downloader] http://example.test/ota.bin len 1024\n")
+
+
+class _SimDeviceKnownCloudLoopNoAck(_SimDeviceKnownCloudLoop):
+    def handle(self, port: str, command: str, replies: queue.Queue) -> None:
+        if port == "COM23" and command == "uut-switch1.off":
+            return
+        super().handle(port, command, replies)
+
+
 class _FakeSerial:
     shared: _SimDevice
 
@@ -445,6 +470,95 @@ class FakeSerialRoundTests(unittest.TestCase):
             self.assertEqual(quiet["reason"], "AUTO_LOOP_AFTER_PASS")
             self.assertEqual(quiet["new_ota_starts"], 1)
             self.assertTrue(quiet["evidence"])
+
+    def test_known_cloud_version_mismatch_allows_safe_shutdown(self):
+        _FakeSerial.shared = _SimDeviceKnownCloudLoop()
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = load_ota_profile(PROFILE)
+            timings = dict(profile.timings)
+            timings.update({
+                "power_off_hold_s": 0.01,
+                "post_power_on_wait_s": 0.01,
+                "boot_wait_s": 0.01,
+                "env_reboot_wait_s": 0.01,
+                "command_gap_s": 0.005,
+                "poll_s": 0.005,
+                "version_timeout_s": 2.0,
+                "env_timeout_s": 2.0,
+                "env_set_timeout_s": 2.0,
+                "ota_start_timeout_s": 5.0,
+                "round_timeout_s": 10.0,
+                "online_timeout_s": 5.0,
+            })
+            finish = dict(profile.finish)
+            finish.update({
+                "quiet_window_s": 0.1,
+                "cleanup_timeout_s": 1.0,
+                "safe_state_timeout_s": 1.0,
+            })
+            profile = dataclasses.replace(profile, timings=timings, finish=finish)
+            config = OtaRunConfig(
+                expected_version=profile.expected_version,
+                env="sit",
+                break_mode=0,
+                rounds=1,
+                hardware=True,
+                result_root=Path(tmp) / "result",
+                run_dir=Path(tmp) / "task-x" / "result" / "run",
+            )
+            result = OtaRunner(profile, resolve_ports(profile), config, serial_factory=_FakeSerial).run()
+            self.assertEqual(result["status"], "PASS", result)
+            facts = result["rounds"][0]["facts"]
+            self.assertTrue(facts["known_cloud_mismatch"])
+            self.assertEqual(facts["quiet_window"]["reason"], "KNOWN_CLOUD_VERSION_MISMATCH_LOOP")
+            self.assertEqual(facts["quiet_window"]["cloud_version"], "35.03.01.01.45.26.10.04.00.96")
+            self.assertTrue(facts["quiet_window"]["url_matches"])
+            self.assertEqual(facts["safe_state"]["state"], "acked")
+            self.assertTrue(facts["safe_state"]["ok"])
+            finish_checks = {item["name"]: item for item in facts["finish_checks"]}
+            self.assertTrue(finish_checks["safe_state"]["ok"])
+
+    def test_known_cloud_loop_without_safe_state_ack_fails(self):
+        _FakeSerial.shared = _SimDeviceKnownCloudLoopNoAck()
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = load_ota_profile(PROFILE)
+            timings = dict(profile.timings)
+            timings.update({
+                "power_off_hold_s": 0.01,
+                "post_power_on_wait_s": 0.01,
+                "boot_wait_s": 0.01,
+                "env_reboot_wait_s": 0.01,
+                "command_gap_s": 0.005,
+                "poll_s": 0.005,
+                "version_timeout_s": 2.0,
+                "env_timeout_s": 2.0,
+                "env_set_timeout_s": 2.0,
+                "ota_start_timeout_s": 5.0,
+                "round_timeout_s": 10.0,
+                "online_timeout_s": 5.0,
+            })
+            finish = dict(profile.finish)
+            finish.update({
+                "quiet_window_s": 0.1,
+                "cleanup_timeout_s": 1.0,
+                "safe_state_timeout_s": 0.05,
+            })
+            profile = dataclasses.replace(profile, timings=timings, finish=finish)
+            config = OtaRunConfig(
+                expected_version=profile.expected_version,
+                env="sit",
+                break_mode=0,
+                rounds=1,
+                hardware=True,
+                result_root=Path(tmp) / "result",
+                run_dir=Path(tmp) / "task-x" / "result" / "run",
+            )
+            result = OtaRunner(profile, resolve_ports(profile), config, serial_factory=_FakeSerial).run()
+            self.assertEqual(result["status"], "FAIL", result)
+            facts = result["rounds"][0]["facts"]
+            self.assertTrue(facts["known_cloud_mismatch"])
+            self.assertEqual(facts["safe_state"]["state"], "unconfirmed")
+            self.assertFalse(facts["safe_state"]["ok"])
 
     def test_observed_env_survives_missing_final_readback(self):
         _FakeSerial.shared = _SimDeviceNoFinalEnv()
