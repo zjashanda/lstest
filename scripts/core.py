@@ -395,6 +395,7 @@ class TaskArtifacts:
         structured_events: bool = False,
         state_extension: Any | None = None,
         layout: str | None = None,
+        raw_min_bytes: int = 4096,
     ):
         # 2.6.0 起统一 v4：structured_events 只保留事件包写入能力，不再改变目录布局
         self.layout = layout or result_layout.LAYOUT_V4
@@ -461,7 +462,13 @@ class TaskArtifacts:
         self.stop_policy = StopPolicy(self.stop)
         self._lock = threading.RLock()
         self.event_log = (
-            EventLogWriter(self.run_dir, self.task_id, fsync=False, layout=self.layout)
+            EventLogWriter(
+                self.run_dir,
+                self.task_id,
+                raw_min_bytes=max(0, int(raw_min_bytes)),
+                fsync=False,
+                layout=self.layout,
+            )
             if structured_events else None
         )
         self.tool_log_style = "ledger" if self.layout == result_layout.LAYOUT_V4 else "legacy"
@@ -511,6 +518,8 @@ class TaskArtifacts:
         self.sticky: list[dict[str, Any]] = []
         self.capabilities: dict[str, dict[str, Any]] = {}
         self.checks: dict[str, list[dict[str, Any]]] = {}
+        self.finish_checks: dict[str, dict[str, Any]] = {}
+        self.task_meta: dict[str, Any] = {}
         self.current_epoch = 0
         self._epoch_listeners: list[Any] = []
         self.health_policy: dict[str, Any] = {}
@@ -718,6 +727,7 @@ class TaskArtifacts:
 
     def _tool_block(self, event: str, level: str, message: str, fields: Mapping[str, Any]) -> str:
         values = dict(fields)
+        event_time = values.pop("event_time", values.pop("timestamp", ""))
         port = values.pop("port", "")
         role = values.pop("role", "")
         port_role = values.pop("port_role", "") or "/".join(item for item in (str(port), str(role)) if item)
@@ -727,7 +737,7 @@ class TaskArtifacts:
         expected = values.pop("expected", "")
         actual = values.pop("actual", "")
         known = {
-            "time": self._log_time(),
+            "time": str(event_time or self._log_time()),
             "level": level.upper(),
             "event": event,
             "task_id": self.task_id,
@@ -1177,6 +1187,9 @@ class TaskArtifacts:
     def configure(self, payload: Mapping[str, Any]) -> None:
         """Record a non-sensitive resolved configuration in the sole tool log."""
         self.configuration = dict(payload)
+        provenance = payload.get("provenance")
+        if isinstance(provenance, Mapping):
+            self.task_meta = {"provenance": dict(provenance)}
         self.emit("TASK_CONFIG", message="已记录任务解析配置。", phase="preflight", raw=dict(payload))
 
     def emit_fact(
@@ -1548,6 +1561,7 @@ class TaskArtifacts:
         required: bool = True,
         reason: str = "",
         evidence: Iterable[str] = (),
+        task_log: bool = True,
         **fields: Any,
     ) -> dict[str, Any]:
         """Register a required/optional check used to derive a case status."""
@@ -1564,11 +1578,30 @@ class TaskArtifacts:
             "CASE_CHECK",
             level="ERROR" if record["status"] == "FAIL" else "INFO",
             message=f"用例检查 {name}: {record['status']}。",
+            task_log=task_log,
             case_id=case_id,
             status=record["status"],
             reason=reason,
             evidence=record["evidence"],
             raw={"required": required, **fields},
+        )
+        return record
+
+    def add_finish_check(self, name: str, ok: bool, *, reason: str = "", **fields: Any) -> dict[str, Any]:
+        """Register a task-level completion gate that must pass for final PASS."""
+        key = str(name or "").strip()
+        if not key:
+            raise ValueError("finish check name is required")
+        record = {"name": key, "ok": bool(ok), "reason": str(reason or ""), **fields}
+        self.finish_checks[key] = record
+        self.emit(
+            "FINISH_CHECK",
+            level="INFO" if ok else "ERROR",
+            message=f"完成门禁 {key}: {'PASS' if ok else 'FAIL'}。",
+            task_log=False,
+            status="PASS" if ok else "FAIL",
+            reason=reason,
+            raw=record,
         )
         return record
 
