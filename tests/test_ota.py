@@ -328,7 +328,9 @@ class FakeSerialRoundTests(unittest.TestCase):
                 "round_timeout_s": 10.0,
                 "online_timeout_s": 5.0,
             })
-            profile = dataclasses.replace(profile, timings=timings)
+            finish = dict(profile.finish)
+            finish.update({"quiet_window_s": 0.1, "cleanup_timeout_s": 1.0})
+            profile = dataclasses.replace(profile, timings=timings, finish=finish)
             run_dir = Path(tmp) / "task-x" / "result" / "run"
             config = OtaRunConfig(
                 expected_version=profile.expected_version,
@@ -344,7 +346,7 @@ class FakeSerialRoundTests(unittest.TestCase):
             facts = result["rounds"][0]["facts"]
             self.assertEqual(facts["start_source"], "ota_start")
             self.assertEqual(facts["progress_max"], 100)
-            self.assertTrue(facts["checks"]["no_device_assert"]["ok"])
+            self.assertTrue(facts["check_details"]["no_device_assert"]["ok"])
             self.assertTrue((run_dir / "task.json").is_file())
 
             task = json.loads((run_dir / "task.json").read_text(encoding="utf-8"))
@@ -399,7 +401,9 @@ class FakeSerialRoundTests(unittest.TestCase):
                 "round_timeout_s": 10.0,
                 "online_timeout_s": 5.0,
             })
-            profile = dataclasses.replace(profile, timings=timings)
+            finish = dict(profile.finish)
+            finish.update({"quiet_window_s": 0.1, "cleanup_timeout_s": 1.0})
+            profile = dataclasses.replace(profile, timings=timings, finish=finish)
             config = OtaRunConfig(
                 expected_version=profile.expected_version,
                 env="sit",
@@ -416,8 +420,8 @@ class FakeSerialRoundTests(unittest.TestCase):
             self.assertEqual(facts["env_readback"], "")
             self.assertEqual(facts["env_observed"], "2")
             self.assertEqual(facts["env_source"], "observed_log")
-            self.assertTrue(facts["checks"]["env_match"]["ok"])
-            self.assertIn("source=observed_log", facts["checks"]["env_match"]["detail"])
+            self.assertTrue(facts["check_details"]["env_match"]["ok"])
+            self.assertIn("source=observed_log", facts["check_details"]["env_match"]["detail"])
 
     def test_pending_image_before_round_does_not_fake_pass(self):
         _FakeSerial.shared = _SimDeviceWithPendingImage()
@@ -438,7 +442,9 @@ class FakeSerialRoundTests(unittest.TestCase):
                 "round_timeout_s": 10.0,
                 "online_timeout_s": 5.0,
             })
-            profile = dataclasses.replace(profile, timings=timings)
+            finish = dict(profile.finish)
+            finish.update({"quiet_window_s": 0.1, "cleanup_timeout_s": 1.0})
+            profile = dataclasses.replace(profile, timings=timings, finish=finish)
             config = OtaRunConfig(
                 expected_version=profile.expected_version,
                 env="sit",
@@ -453,8 +459,8 @@ class FakeSerialRoundTests(unittest.TestCase):
             facts = result["rounds"][0]["facts"]
             self.assertEqual(facts["prestart_ota_done"], 1)
             self.assertEqual(facts["prestart_online"], 1)
-            self.assertTrue(facts["checks"]["ota_done"]["ok"])
-            self.assertTrue(facts["checks"]["online"]["ok"])
+            self.assertTrue(facts["check_details"]["ota_done"]["ok"])
+            self.assertTrue(facts["check_details"]["online"]["ok"])
 
 
 class DryRunTests(unittest.TestCase):
@@ -489,7 +495,8 @@ class DryRunTests(unittest.TestCase):
                 )
                 self.assertNotRegex(line, r" - (INFO|WARN|ERROR|DEBUG) {2,}- ")
             summary_md = (run_dir / "reports" / "summary.md").read_text(encoding="utf-8")
-            self.assertIn("`events/events.jsonl`（v4/v3）", summary_md)
+            self.assertIn("# OTA 验证摘要", summary_md)
+            self.assertIn("本次运行没有可用的 OTA 轮次事实", summary_md)
             self.assertEqual(result_layout.audit(run_dir)["violations"], [])
             self.assertFalse([item for item in eventlog.verify_bundle(run_dir) if item["level"] == "ERROR"])
 

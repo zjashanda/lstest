@@ -14,7 +14,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 try:
     from .eventlog import EventLogWriter, write_device_event
@@ -104,6 +104,19 @@ def safe_segment(value: Any, fallback: str) -> str:
     """路径片段清洗：去掉 Windows/Linux 非法字符，保留中文设备名。"""
     text = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "-", str(value or "")).strip(" -._")
     return text or fallback
+
+
+def public_parameter_value(value: Any) -> Any:
+    """Recursively collapse absolute paths before parameters enter a summary."""
+    if isinstance(value, Mapping):
+        return {str(key): public_parameter_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [public_parameter_value(item) for item in value]
+    if isinstance(value, str):
+        text = value.strip()
+        if re.match(r"^[A-Za-z]:[\\/]", text) or text.startswith("/") or text.startswith("\\\\"):
+            return Path(text).name
+    return value
 
 
 def split_serial_role(role: str | None) -> tuple[str, str]:
@@ -396,6 +409,7 @@ class TaskArtifacts:
         state_extension: Any | None = None,
         layout: str | None = None,
         raw_min_bytes: int = 4096,
+        summary_renderer: Callable[[Mapping[str, Any]], str] | None = None,
     ):
         # 2.6.0 起统一 v4：structured_events 只保留事件包写入能力，不再改变目录布局
         self.layout = layout or result_layout.LAYOUT_V4
@@ -473,6 +487,7 @@ class TaskArtifacts:
         )
         self.tool_log_style = "ledger" if self.layout == result_layout.LAYOUT_V4 else "legacy"
         self.state_extension = state_extension
+        self.summary_renderer = summary_renderer
         self._marker_buffer: Any | None = None
         self._event_log_failed = False
         self.structured_summary: dict[str, Any] | None = None
@@ -510,6 +525,7 @@ class TaskArtifacts:
         self._frozen_case_ids: list[str] = []
         self._case_event_status: dict[str, str] = {}
         self._case_event_attempts: dict[str, dict[str, Any]] = {}
+        self._case_check_matrix: dict[str, list[dict[str, Any]]] = {}
         self.configuration: dict[str, Any] = {}
         self.counts: dict[str, int] = {}
         self.exception_counts: dict[str, int] = {}
@@ -1684,6 +1700,7 @@ class TaskArtifacts:
             result.reviewed_status = status
             result.reason = "; ".join(filter(None, [result.reason, "required_check_matrix"]))
         result.facts = {**result.facts, "checks": checks, "epoch": self.current_epoch}
+        self._case_check_matrix[result.case_id] = [dict(item) for item in checks]
         facts = dict(result.facts)
         timeline_contract = self._timeline_contract(result.case_id)
         timeline_result = self.timeline.close_case(
@@ -1967,8 +1984,8 @@ class TaskArtifacts:
                 and all(self._case_event_status.get(case_id) == item
                         for case_id, item in case_statuses.items())
             )
-        if str(self.configuration.get("mode") or "") == "ota" and self.configuration.get("hardware") is True:
-            checks["hardware_round_executed"] = self.configuration.get("hardware") is True
+        for name, record in self.finish_checks.items():
+            checks[f"finish.{name}"] = bool(record.get("ok"))
         gate_pass = all(checks.values())
         failed_checks = sorted(name for name, ok in checks.items() if not ok)
         gate = {
@@ -2025,6 +2042,9 @@ class TaskArtifacts:
             "delivery_status": delivery,
             "final_status": final_status,
             "gate": gate,
+        "checks": checks,
+        "finish_checks": [dict(item) for item in self.finish_checks.values()],
+        "check_matrix": {key: [dict(item) for item in value] for key, value in self._case_check_matrix.items()},
             "target_rounds": planned,
             "case_statuses": case_statuses,
             "reason": final_reason,
@@ -2062,6 +2082,9 @@ class TaskArtifacts:
                 "test_outcome": outcome,
                 "delivery_status": delivery,
                 "recorded_status": status,
+                "checks": checks,
+                "finish_checks": [dict(item) for item in self.finish_checks.values()],
+                "check_matrix": summary["check_matrix"],
             },
             raw=summary,
             handling="results.csv counts reconciled before final status",
@@ -2087,8 +2110,9 @@ class TaskArtifacts:
                     "parameters": {
                         "task_dir": str(task_dir),
                         "result_dir": str(self.run_dir),
+                        "inputs": public_parameter_value(self.configuration),
                     },
-                }, extension=self.state_extension)
+                }, extension=self.state_extension, summary_renderer=self.summary_renderer)
             except (OSError, ValueError) as error:  # 结构化摘要失败不得改变测试结论
                 self.add_sticky("TOOL_EXCEPTION", f"结构化摘要生成失败: {error}", resource="summary.json")
         for handle in (self._tool, self._csv, self._cases):
@@ -2103,6 +2127,7 @@ class TaskArtifacts:
                     ended_at=summary.get("ended_at"),
                     inputs=self.configuration,
                     summary=summary,
+                    task_meta=self.task_meta,
                 )
             except Exception as error:  # noqa: BLE001 - keep the run summary auditable
                 self.sticky.append({

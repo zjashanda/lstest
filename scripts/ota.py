@@ -18,11 +18,15 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 try:
     from .core import CaseResult, PortSpec, TaskArtifacts, now_iso, sha256_file
     from .device_snapshot import DeviceSnapshotError, load_device_snapshot
+    from .provenance import build_provenance
+    from .scenario_api import CheckRegistry, EvidenceIndex, FinishGate
     from .serial_capture import SerialEvent, SerialManager
     from .serial_session import REASON_INTERRUPT, REASON_TASK_DONE, SerialLeaseError, SerialSession
 except ImportError:  # direct execution fallback
     from core import CaseResult, PortSpec, TaskArtifacts, now_iso, sha256_file
     from device_snapshot import DeviceSnapshotError, load_device_snapshot
+    from provenance import build_provenance
+    from scenario_api import CheckRegistry, EvidenceIndex, FinishGate
     from serial_capture import SerialEvent, SerialManager
     from serial_session import REASON_INTERRUPT, REASON_TASK_DONE, SerialLeaseError, SerialSession
 
@@ -50,6 +54,36 @@ DEFAULT_TIMINGS: dict[str, float] = {
     "cut_upgrade_max_s": 70.0,
 }
 SUPPORTED_BREAK_MODES = {0, 1, 2, 5}
+DEFAULT_MARKER_CODES: dict[str, str] = {
+    "ota_start": "otaStart",
+    "download_progress": "otaDownload",
+    "download_done": "otaDownloadDone",
+    "ota_done": "otaDone",
+    "online": "asrOnline",
+    "version": "version",
+    "boot_reason": "bootReason",
+    "env": "envLev",
+    "env_set_done": "envSetDone",
+    "assert": "fatal",
+}
+DEFAULT_FINISH: dict[str, Any] = {
+    "quiet_window_s": 120.0,
+    "cleanup_timeout_s": 10.0,
+    "progress_sample_percent": 10,
+    "progress_sample_interval_s": 30.0,
+    "cleanup_ack_patterns": [
+        r"^\s*OK\s*$",
+        r"clear\s+ota_loop.*(?:success|ok)",
+        r"ota_loop.*(?:cleared|removed|success)",
+        r"flash\s+clear.*success",
+    ],
+    "cleanup_unsupported_patterns": [
+        r"flash\s+has\s+no\s+config",
+        r"no\s+config\s*:\s*ota_loop",
+        r"ota_loop.*(?:not\s+(?:exist|found)|not\s+configured)",
+        r"config\s+not\s+found",
+    ],
+}
 
 
 class OtaBlocked(RuntimeError):
@@ -86,6 +120,8 @@ class OtaProfile:
     commands: Mapping[str, tuple[str, ...]]
     markers: Mapping[str, re.Pattern[str]]
     marker_roles: Mapping[str, tuple[str, ...]]
+    marker_codes: Mapping[str, str]
+    finish: Mapping[str, Any]
     timings: Mapping[str, float]
     normal_boot_reasons: tuple[str, ...]
     provenance: Mapping[str, Any] = field(default_factory=dict)
@@ -206,6 +242,19 @@ def load_ota_profile(path: Path | str) -> OtaProfile:
         if name not in markers:
             raise OtaBlocked(f"OTA profile missing marker '{name}'")
 
+    marker_codes = dict(DEFAULT_MARKER_CODES)
+    raw_codes = payload.get("marker_codes")
+    if isinstance(raw_codes, Mapping):
+        for key, value in raw_codes.items():
+            text = str(value or "").strip()
+            if text:
+                marker_codes[str(key)] = text
+
+    finish = dict(DEFAULT_FINISH)
+    raw_finish = payload.get("finish")
+    if isinstance(raw_finish, Mapping):
+        finish.update(dict(raw_finish))
+
     timings = dict(DEFAULT_TIMINGS)
     raw_timings = payload.get("timings")
     if isinstance(raw_timings, Mapping):
@@ -237,6 +286,8 @@ def load_ota_profile(path: Path | str) -> OtaProfile:
         commands=normalized_commands,
         markers=markers,
         marker_roles=marker_roles,
+        marker_codes=marker_codes,
+        finish=finish,
         timings=timings,
         normal_boot_reasons=tuple(str(item) for item in payload.get("normal_boot_reasons", ())),
         provenance=dict(payload.get("provenance") or {}),
@@ -521,6 +572,11 @@ class OtaRunner:
         self.epoch = 0
         self.port_by_role = {item.role: item for item in self.ports}
         self.cursors: dict[str, int] = {}
+        self.evidence = EvidenceIndex()
+        self.device_event_count = 0
+        self.device_event_times: list[str] = []
+        self._progress_bucket = -1
+        self._progress_last_emit = 0.0
 
     def _artifact_kwargs(self) -> dict[str, Any]:
         return {"run_dir": self.config.run_dir} if self.config.run_dir is not None else {}
@@ -544,6 +600,7 @@ class OtaRunner:
             self.config.result_root,
             task_id,
             structured_events=True,
+            summary_renderer=render_ota_summary_md,
             **self._artifact_kwargs(),
         )
 
@@ -590,31 +647,91 @@ class OtaRunner:
             signals.append(OtaSignal(name=name, value=value, event=event, evidence=self._evidence(event)))
         return signals
 
-    def _process(self) -> list[OtaSignal]:
+    def _progress_value(self, signal: OtaSignal) -> int:
+        match = re.search(r"(\d+)", signal.value)
+        return int(match.group(1)) if match else 0
+
+    def _should_emit_signal(self, signal: OtaSignal) -> bool:
+        if signal.name != "download_progress":
+            return True
+        percent = max(1, _as_int(self.profile.finish.get("progress_sample_percent"), 10))
+        interval = max(0.0, _as_float(self.profile.finish.get("progress_sample_interval_s"), 30.0))
+        progress = self._progress_value(signal)
+        bucket = min(100, (progress // percent) * percent)
+        now = signal.event.monotonic_seconds
+        if bucket > self._progress_bucket:
+            self._progress_bucket = bucket
+            self._progress_last_emit = now
+            return True
+        if interval and now - self._progress_last_emit >= interval:
+            self._progress_last_emit = now
+            return True
+        return False
+
+    def _emit_signal(self, signal: OtaSignal) -> None:
+        if self.artifacts is None:
+            return
+        code = self.profile.marker_codes.get(signal.name)
+        if code:
+            try:
+                self.artifacts.write_device_event(
+                    signal.event.line,
+                    code=code,
+                    port_role=signal.event.role,
+                    host_time=signal.event.timestamp,
+                    message=f"{signal.name}: {signal.value}" if signal.value else signal.name,
+                )
+                self.device_event_count += 1
+                self.device_event_times.append(signal.event.timestamp)
+            except Exception as error:  # noqa: BLE001 - evidence must not stop the round
+                self.artifacts.record_anomaly(
+                    "DEVICE_EVENT_WRITE_FAILED",
+                    "OTA 设备事件写入失败，保留串口证据继续执行。",
+                    marker=signal.name,
+                    error=f"{type(error).__name__}: {error}",
+                    evidence=signal.evidence,
+                )
+        self.artifacts.emit(
+            "OTA_MARK",
+            level="ERROR" if signal.name == "assert" else "INFO",
+            message=f"{signal.name}: {signal.value}" if signal.value else signal.name,
+            task_log=True,
+            ota_marker=signal.name,
+            device_code=code or "",
+            value=signal.value,
+            port=signal.event.port,
+            role=signal.event.role,
+            cursor=signal.event.cursor,
+            host_time=signal.event.timestamp,
+            evidence=signal.evidence,
+        )
+
+    def _drain(self) -> tuple[list[SerialEvent], list[OtaSignal]]:
         if self.capture is None or self.artifacts is None or self.state is None:
-            return []
+            return [], []
         events = self.capture.since(self.cursors)
+        new_events: list[SerialEvent] = []
         found: list[OtaSignal] = []
         for event in events:
             if event.cursor <= int(self.cursors.get(event.port, 0)):
                 continue
             self.cursors[event.port] = event.cursor
+            new_events.append(event)
             for signal in self._match_event(event):
-                self.state.observe(signal, self.clock())
-                found.append(signal)
-                self.artifacts.emit(
-                    "OTA_MARK",
-                    level="ERROR" if signal.name == "assert" else "INFO",
-                    message=f"{signal.name}: {signal.value}" if signal.value else signal.name,
-                    task_log=True,
-                    ota_marker=signal.name,
+                self.state.observe(signal, signal.event.monotonic_seconds)
+                self.evidence.add(
+                    signal.name,
+                    signal.evidence,
+                    timestamp=signal.event.timestamp,
                     value=signal.value,
-                    port=signal.event.port,
-                    role=signal.event.role,
-                    cursor=signal.event.cursor,
-                    evidence=signal.evidence,
                 )
-        return found
+                found.append(signal)
+                if self._should_emit_signal(signal):
+                    self._emit_signal(signal)
+        return new_events, found
+
+    def _process(self) -> list[OtaSignal]:
+        return self._drain()[1]
 
     def _poll_until(self, predicate: Callable[[], bool], deadline: float) -> bool:
         while self.clock() < deadline:
@@ -653,19 +770,116 @@ class OtaRunner:
             self._write("csk", command, action="console_show" if command.startswith("flash.show") else "console_enable")
             self.sleep(float(self.profile.timings.get("command_gap_s", 0.5)))
 
-    def _cleanup_loop_guard(self) -> None:
+    def _finish_patterns(self, key: str) -> list[re.Pattern[str]]:
+        raw = self.profile.finish.get(key)
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, (list, tuple)):
+            return []
+        patterns: list[re.Pattern[str]] = []
+        for item in raw:
+            try:
+                patterns.append(re.compile(str(item), re.IGNORECASE))
+            except re.error:
+                continue
+        return patterns
+
+    def _cleanup_loop_guard(self) -> dict[str, Any]:
         commands = self.profile.command("cleanup")
         if not commands:
-            return
-        assert self.artifacts is not None
+            return {"state": "skipped", "ok": True, "reason": "profile has no cleanup command", "evidence": []}
+        if self.capture is None or self.artifacts is None:
+            raise OtaBlocked("serial capture is not attached")
+        self._drain()
         for command in commands:
             self._write("csk", command, action="ota_cleanup")
             self.sleep(float(self.profile.timings.get("command_gap_s", 0.5)))
+        ack_patterns = self._finish_patterns("cleanup_ack_patterns")
+        unsupported_patterns = self._finish_patterns("cleanup_unsupported_patterns")
+        timeout_s = max(0.0, _as_float(self.profile.finish.get("cleanup_timeout_s"), 10.0))
+        deadline = self.clock() + timeout_s
+        state = "unconfirmed"
+        reason = "cleanup timeout without ack"
+        evidence: list[str] = []
+        while self.clock() < deadline:
+            events, _ = self._drain()
+            for event in events:
+                if any(pattern.search(event.line) for pattern in ack_patterns):
+                    state, reason = "acked", f"cleanup ack: {event.line[:120]}"
+                    evidence.append(self._evidence(event))
+                    break
+                if any(pattern.search(event.line) for pattern in unsupported_patterns):
+                    state, reason = "unsupported", f"cleanup unsupported: {event.line[:120]}"
+                    evidence.append(self._evidence(event))
+                    break
+            if state != "unconfirmed":
+                break
+            self.sleep(float(self.profile.timings.get("poll_s", 0.2)))
+        if state == "unconfirmed":
+            events, _ = self._drain()
+            for event in events:
+                if any(pattern.search(event.line) for pattern in ack_patterns):
+                    state, reason = "acked", f"cleanup ack: {event.line[:120]}"
+                    evidence.append(self._evidence(event))
+                    break
+                if any(pattern.search(event.line) for pattern in unsupported_patterns):
+                    state, reason = "unsupported", f"cleanup unsupported: {event.line[:120]}"
+                    evidence.append(self._evidence(event))
+                    break
+        return {
+            "state": state,
+            "ok": state in {"acked", "unsupported"},
+            "reason": reason,
+            "timeout_s": timeout_s,
+            "evidence": list(dict.fromkeys(evidence)),
+        }
+
+    def _quiet_window(self) -> dict[str, Any]:
+        seconds = max(0.0, _as_float(self.profile.finish.get("quiet_window_s"), 120.0))
+        if self.state is None:
+            return {"ok": False, "seconds": seconds, "auto_loop": False, "reason": "state missing", "evidence": []}
+        baseline = len(self.state.signals)
+        self._drain()
+        deadline = self.clock() + seconds
+        auto_loop = False
+        evidence: list[str] = []
+        while self.clock() < deadline:
+            _, signals = self._drain()
+            for signal in signals:
+                if signal.name == "ota_start":
+                    auto_loop = True
+                    evidence.append(signal.evidence)
+            if auto_loop:
+                break
+            self.sleep(float(self.profile.timings.get("poll_s", 0.2)))
+        if not auto_loop:
+            self._drain()
+            for signal in self.state.signals[baseline:]:
+                if signal.name == "ota_start":
+                    auto_loop = True
+                    evidence.append(signal.evidence)
+        return {
+            "ok": not auto_loop,
+            "seconds": seconds,
+            "auto_loop": auto_loop,
+            "reason": "AUTO_LOOP_AFTER_PASS" if auto_loop else "quiet window maintained",
+            "new_ota_starts": 1 if auto_loop else 0,
+            "evidence": list(dict.fromkeys(evidence)),
+        }
 
     def _new_signals(self, baseline: int) -> list[OtaSignal]:
         if self.state is None:
             return []
         return self.state.signals[baseline:]
+
+    def _signal_refs(self, *names: str) -> list[str]:
+        if self.state is None:
+            return []
+        refs = [
+            signal.evidence for signal in self.state.signals
+            if signal.name in names
+        ]
+        return list(dict.fromkeys(refs))[:6]
 
     def _read_marker(self, role: str, command: str, marker: str, timeout_s: float) -> str:
         if self.capture is None or self.state is None or self.artifacts is None:
@@ -805,6 +1019,13 @@ class OtaRunner:
         case_id = f"ota_round_{round_no}"
         started_at = now_iso()
         self.artifacts.timeline_case_start(case_id)
+        registry = CheckRegistry(self.artifacts, case_id)
+        finish_gate = FinishGate(self.artifacts)
+        self.evidence = EvidenceIndex()
+        self.device_event_count = 0
+        self.device_event_times = []
+        self._progress_bucket = -1
+        self._progress_last_emit = 0.0
         self.state = OtaState(
             break_mode=self.config.break_mode,
             rng=self.rng,
@@ -841,30 +1062,113 @@ class OtaRunner:
         env_source = ""
         if env_target is not None:
             env_source = "final_readback" if env_readback else ("observed_log" if final_env else "missing")
-        checks = self.state.checks(self.config.expected_version, env_target)
-        checks = [
-            (
-                name,
-                (bool(final_version) and version_matches(final_version, self.config.expected_version))
-                if name == "version_match" else ok,
-                f"actual={final_version!r} expected={self.config.expected_version!r}"
-                if name == "version_match" else detail,
-            )
-            for name, ok, detail in checks
+        cleanup = {"state": "skipped", "ok": True, "reason": "OTA did not start", "evidence": []}
+        if self.state.ota_started:
+            cleanup = self._cleanup_loop_guard()
+        quiet = {"ok": True, "seconds": 0.0, "auto_loop": False, "reason": "quiet window skipped", "new_ota_starts": 0, "evidence": []}
+        if self.state.ota_started and self.state.ota_done and self.state.online:
+            quiet = self._quiet_window()
+
+        started = self.state.ota_started
+        registry.add(
+            "ota_started", started, self.state.start_source or "no OTA start",
+            status=None if started else "BLOCKED",
+            evidence=self._signal_refs("ota_start", "download_progress"),
+        )
+        downstream = [
+            ("download_done", self.state.download_done,
+             "" if self.state.download_done else "ota download succ not observed"),
+            ("ota_done", self.state.ota_done,
+             "" if self.state.ota_done else "OTA update success not observed"),
+            ("online", self.state.online,
+             "" if self.state.online else "MSpeech ONLINE not observed"),
+            ("version_match", bool(final_version) and version_matches(final_version, self.config.expected_version),
+             f"actual={final_version!r} expected={self.config.expected_version!r}"),
         ]
         if env_target is not None:
-            checks = [
-                (
-                    name,
-                    str(final_env) == str(env_target) if name == "env_match" else ok,
-                    f"actual={final_env!r} expected={env_target!r} source={env_source}" if name == "env_match" else detail,
-                )
-                for name, ok, detail in checks
+            downstream.append((
+                "env_match", str(final_env) == str(env_target),
+                f"actual={final_env!r} expected={env_target!r} source={env_source}",
+            ))
+        if self.state.cut_required:
+            downstream.append((
+                "power_cut", self.state.cut_done,
+                f"stage={self.state.cut_stage or 'none'} fired={self.state.cut_fired_at}",
+            ))
+        downstream.append((
+            "no_device_assert", not self.state.asserts,
+            "; ".join(self.state.asserts[-3:]),
+        ))
+        evidence_names = {
+            "download_done": ("download_done",),
+            "ota_done": ("ota_done",),
+            "online": ("online",),
+            "version_match": ("version",),
+            "env_match": ("env",),
+            "no_device_assert": ("assert",),
+        }
+        for name, ok, detail in downstream:
+            registry.add(
+                name, ok, detail,
+                required=started,
+                status=None if started else "SKIPPED",
+                evidence=self._signal_refs(*evidence_names.get(name, ())),
+            )
+
+        finish_gate.require(
+            "cleanup", cleanup.get("state") in {"acked", "unsupported", "skipped"},
+            reason=str(cleanup.get("reason") or ""),
+            state=cleanup.get("state"),
+            evidence=cleanup.get("evidence") or [],
+        )
+        finish_gate.require(
+            "quiet_window", bool(quiet.get("ok")),
+            reason=str(quiet.get("reason") or ""),
+            seconds=quiet.get("seconds"),
+            new_ota_starts=quiet.get("new_ota_starts", 0),
+            evidence=quiet.get("evidence") or [],
+        )
+        finish_gate.require(
+            "device_events", self.device_event_count > 0,
+            reason="sampled OTA markers must produce structured DEVICE events",
+            count=self.device_event_count,
+        )
+        registry.add(
+            "finish_gate", not finish_gate.failed(),
+            "; ".join(finish_gate.failed()),
+            required=started,
+            status=None if started else "SKIPPED",
+        )
+
+        required_states = {
+            str(item.get("status")) for item in registry.records if item.get("required", True)
+        }
+        if not started:
+            status = "BLOCKED"
+            reason = "BLOCKED_OTA_NOT_STARTED: no OTA start marker after power cycle"
+        elif "FAIL" in required_states:
+            status = "FAIL"
+            failures = [
+                f"{item['name']}={item.get('status')}({item.get('reason') or ''})"
+                for item in registry.records
+                if item.get("required", True) and item.get("status") != "PASS"
             ]
-        status, reason = self._case_status(checks)
-        if status == "PASS":
-            self._cleanup_loop_guard()
-        evidence = sorted({signal.evidence for signal in self.state.signals})
+            reason = "FAIL_OTA_CHECKS: " + ", ".join(failures)
+        elif "BLOCKED" in required_states:
+            status = "BLOCKED"
+            reason = "BLOCKED_OTA_CHECKS: " + ", ".join(
+                str(item.get("name")) for item in registry.records
+                if item.get("required", True) and item.get("status") == "BLOCKED"
+            )
+        else:
+            status = "PASS"
+            reason = "OTA start, download, upgrade, power-cut, version, env, online and finish gates passed"
+
+        evidence = list(dict.fromkeys([
+            *self.evidence.references(),
+            *(cleanup.get("evidence") or []),
+            *(quiet.get("evidence") or []),
+        ]))
         facts = {
             "scenario": "ota",
             "started_at": started_at,
@@ -893,7 +1197,16 @@ class OtaRunner:
             "env_source": env_source,
             "boot_reasons": self.state.boot_reasons,
             "asserts": self.state.asserts,
-            "checks": {name: {"ok": ok, "detail": detail} for name, ok, detail in checks},
+            "checks": registry.matrix(),
+            "check_details": registry.details(),
+            "finish_checks": [dict(item) for item in finish_gate.records],
+            "cleanup": cleanup,
+            "quiet_window": quiet,
+            "device_events": self.device_event_count,
+            "device_event_first_at": self.device_event_times[0] if self.device_event_times else "",
+            "device_event_last_at": self.device_event_times[-1] if self.device_event_times else "",
+            "evidence": evidence,
+            "evidence_by_marker": self.evidence.summary(),
             "attempts_total": 1,
             "first_success_attempt": 1 if status == "PASS" else None,
             "profile_id": self.profile.profile_id,
@@ -901,11 +1214,12 @@ class OtaRunner:
         }
         self.artifacts.emit(
             "OTA_ROUND_FINISHED",
-            message=f"OTA 第 {round_no} 轮结束：{status}；{reason}",
-            task_log=True,
-            status=status,
-            reason=reason,
-            checks=facts["checks"],
+            message=f"OTA 第 {round_no} 轮采集完成。",
+            event_only=True,
+            round=round_no,
+            case_id=case_id,
+            device_events=self.device_event_count,
+            markers=len(self.state.signals),
         )
         self.artifacts.record_case(CaseResult(
             case_id=case_id,
@@ -916,6 +1230,53 @@ class OtaRunner:
             facts=facts,
         ))
         return {"status": status, "reason": reason, "facts": facts}
+
+
+    def _ota_result_payload(self, rounds: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        for round_result in rounds:
+            facts = round_result.get("facts") if isinstance(round_result.get("facts"), Mapping) else {}
+            items.append({
+                "round": facts.get("round"),
+                "status": round_result.get("status"),
+                "reason": round_result.get("reason"),
+                "baseline_version": facts.get("baseline_version"),
+                "final_version": facts.get("final_version"),
+                "expected_version": facts.get("expected_version"),
+                "env": facts.get("env"),
+                "env_target": facts.get("env_target"),
+                "env_final": facts.get("env_final"),
+                "env_source": facts.get("env_source"),
+                "break_mode": facts.get("break_mode"),
+                "planned_cut_stage": facts.get("planned_cut_stage"),
+                "cut_stage": facts.get("cut_stage"),
+                "cut_delay_s": facts.get("cut_delay_s"),
+                "ota_started": facts.get("ota_started"),
+                "download_done": facts.get("download_done"),
+                "ota_done": facts.get("ota_done"),
+                "online": facts.get("online"),
+                "checks": facts.get("checks") or [],
+                "check_details": facts.get("check_details") or {},
+                "finish_checks": facts.get("finish_checks") or [],
+                "device_events": facts.get("device_events", 0),
+                "device_event_first_at": facts.get("device_event_first_at"),
+                "device_event_last_at": facts.get("device_event_last_at"),
+                "evidence": facts.get("evidence") or [],
+                "evidence_by_marker": facts.get("evidence_by_marker") or {},
+                "cleanup": facts.get("cleanup") or {},
+                "quiet_window": facts.get("quiet_window") or {},
+            })
+        return {
+            "scenario": "ota",
+            "profile_id": self.profile.profile_id,
+            "profile_sha256": self.profile.sha256,
+            "expected_version": self.config.expected_version,
+            "env": self.config.env,
+            "break_mode": self.config.break_mode,
+            "finish": dict(self.profile.finish),
+            "marker_codes": dict(self.profile.marker_codes),
+            "rounds": items,
+        }
 
 
     def run(self) -> dict[str, Any]:
@@ -936,6 +1297,12 @@ class OtaRunner:
             "break_mode": self.config.break_mode,
             "rounds": self.config.rounds,
             "hardware": self.config.hardware,
+            "finish": dict(self.profile.finish),
+            "provenance": build_provenance(
+                entrypoint="lstest.ota",
+                profile=self.profile,
+                extra={"scenario": "ota", "task_id": task_id},
+            ),
         })
         cases = [{
             "case_id": f"ota_round_{index}",
@@ -1095,6 +1462,8 @@ class OtaRunner:
                 capture.finish(detach_reason, "OTA runner finished")
             except Exception as error:  # noqa: BLE001
                 artifacts.add_sticky("TOOL_EXCEPTION", f"serial detach failed: {error}")
+        if rounds:
+            artifacts.configuration["ota_result"] = self._ota_result_payload(rounds)
         summary = artifacts.finalize(status, reason)
         artifacts.write_task_manifest(
             status=summary.get("status", status),
@@ -1130,6 +1499,110 @@ class OtaRunner:
             "run_dir": str(artifacts.run_dir),
             "rounds": rounds,
         }
+
+
+def _md_cell(value: Any, limit: int = 180) -> str:
+    text = " ".join(str(value if value is not None else "").split())
+    return text.replace("|", "\\|")[:limit]
+
+
+def render_ota_summary_md(summary: Mapping[str, Any]) -> str:
+    """Render the OTA-facing summary from summary.json data only."""
+    meta = summary.get("meta") if isinstance(summary.get("meta"), Mapping) else {}
+    parameters = summary.get("parameters") if isinstance(summary.get("parameters"), Mapping) else {}
+    inputs = parameters.get("inputs") if isinstance(parameters.get("inputs"), Mapping) else {}
+    ota = inputs.get("ota_result") if isinstance(inputs.get("ota_result"), Mapping) else {}
+    rounds = ota.get("rounds") if isinstance(ota.get("rounds"), list) else []
+    gate = summary.get("gate") if isinstance(summary.get("gate"), Mapping) else {}
+    final_status = summary.get("final_status") or "UNKNOWN"
+    lines = [
+        f"# OTA 验证摘要 — {_md_cell(summary.get('task_id') or meta.get('task_id') or '-')}",
+        "",
+        f"- 最终结论：`{final_status}`",
+        f"- 测试结果：`{summary.get('test_outcome') or 'UNKNOWN'}`",
+        f"- 交付状态：`{summary.get('delivery_status') or 'UNKNOWN'}`",
+        f"- 完成门禁：`{'PASS' if gate.get('gate_pass') else 'FAIL'}`",
+        f"- 生成时间：{_md_cell(meta.get('generated_at') or '-')}",
+        "",
+    ]
+    if not rounds:
+        lines.extend([
+            "## OTA 轮次",
+            "",
+            "本次运行没有可用的 OTA 轮次事实；请查看 `parameters.inputs` 与失败原因。",
+            "",
+        ])
+    for item in rounds:
+        number = item.get("round")
+        lines.extend([
+            f"## 第 {number} 轮",
+            "",
+            f"- 状态：`{item.get('status') or 'UNKNOWN'}`",
+            f"- 原因：{_md_cell(item.get('reason') or '-')}",
+            f"- 基线版本：`{_md_cell(item.get('baseline_version') or '-')}`",
+            f"- 最终版本：`{_md_cell(item.get('final_version') or '-')}`",
+            f"- 期望版本：`{_md_cell(item.get('expected_version') or ota.get('expected_version') or '-')}`",
+            f"- 环境：`{_md_cell(item.get('env') or ota.get('env') or '-')}` → `{_md_cell(item.get('env_target') or '-')}`（回读 `{_md_cell(item.get('env_final') or '-')}`，来源 `{_md_cell(item.get('env_source') or '-')}`）",
+            f"- 断电模式：`{item.get('break_mode')}`；计划阶段 `{_md_cell(item.get('planned_cut_stage') or '-')}`；实际阶段 `{_md_cell(item.get('cut_stage') or '-')}`；延迟 `{_md_cell(item.get('cut_delay_s') if item.get('cut_delay_s') is not None else '-')}` 秒",
+            f"- OTA 状态：开始 `{bool(item.get('ota_started'))}`，下载完成 `{bool(item.get('download_done'))}`，升级完成 `{bool(item.get('ota_done'))}`，在线 `{bool(item.get('online'))}`",
+            f"- 设备事件：`{item.get('device_events', 0)}` 条；首条 `{_md_cell(item.get('device_event_first_at') or '-')}`；末条 `{_md_cell(item.get('device_event_last_at') or '-')}`",
+            "",
+            "### 检查矩阵",
+            "",
+            "| 检查 | 结果 | 必选 | 说明 |",
+            "|---|---|---|---|",
+        ])
+        for record in item.get("checks") or []:
+            if not isinstance(record, Mapping):
+                continue
+            lines.append(
+                f"| {_md_cell(record.get('name'))} | `{_md_cell(record.get('status'))}` | "
+                f"{'是' if record.get('required', True) else '否'} | {_md_cell(record.get('reason') or '-')} |"
+            )
+        lines.extend(["", "### 完成门禁", "", "| 门禁 | 结果 | 说明 |", "|---|---|---|"])
+        for record in item.get("finish_checks") or []:
+            if not isinstance(record, Mapping):
+                continue
+            lines.append(
+                f"| {_md_cell(record.get('name'))} | `{'PASS' if record.get('ok') else 'FAIL'}` | "
+                f"{_md_cell(record.get('reason') or '-')} |"
+            )
+        cleanup = item.get("cleanup") if isinstance(item.get("cleanup"), Mapping) else {}
+        quiet = item.get("quiet_window") if isinstance(item.get("quiet_window"), Mapping) else {}
+        lines.extend([
+            "",
+            "### 收尾",
+            "",
+            f"- cleanup：`{_md_cell(cleanup.get('state') or '-')}`；{_md_cell(cleanup.get('reason') or '-')}",
+            f"- 静默窗口：`{_md_cell(quiet.get('seconds') if quiet.get('seconds') is not None else '-')}` 秒；结果 `{'PASS' if quiet.get('ok') else 'FAIL'}`；新增 OTA 开始 `{quiet.get('new_ota_starts', 0)}` 次；{_md_cell(quiet.get('reason') or '-')}",
+            "",
+            "### 证据聚合",
+            "",
+            "| 标记 | 次数 | 首次 | 末次 |",
+            "|---|---:|---|---|",
+        ])
+        for marker, group in (item.get("evidence_by_marker") or {}).items():
+            if not isinstance(group, Mapping):
+                continue
+            lines.append(
+                f"| {_md_cell(marker)} | {group.get('count', 0)} | {_md_cell(group.get('first'))} | {_md_cell(group.get('last'))} |"
+            )
+        lines.append("")
+    lines.extend([
+        "## 门禁失败项",
+        "",
+    ])
+    failed = gate.get("failed_checks") or []
+    if failed:
+        lines.extend(f"- `{_md_cell(item)}`" for item in failed)
+    else:
+        lines.append("- 无")
+    steps = summary.get("next_steps") or []
+    if steps:
+        lines.extend(["", "## 后续动作", ""])
+        lines.extend(f"- {_md_cell(item, 240)}" for item in steps)
+    lines.append("")
+    return "\n".join(lines)
 
 
 def run_ota(

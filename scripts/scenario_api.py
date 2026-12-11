@@ -66,12 +66,14 @@ class CheckRegistry:
         *,
         required: bool = True,
         evidence: Iterable[str] = (),
+        status: str | None = None,
         **fields: Any,
     ) -> dict[str, Any]:
+        state = str(status or ("PASS" if ok else "FAIL")).upper()
         record = self.artifacts.add_check(
             self.case_id,
             name,
-            "PASS" if ok else "FAIL",
+            state,
             required=required,
             reason=str(detail or ""),
             evidence=evidence,

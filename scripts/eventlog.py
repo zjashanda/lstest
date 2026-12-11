@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:  # 包内导入；直接执行 scripts/*.py 时退化为同目录导入
     from . import states as state_catalog
@@ -160,6 +160,19 @@ def sanitize_path(value: Any) -> str | None:
     if text.startswith("/") or ABS_WIN_RE.match(text):
         return text.rsplit("/", 1)[-1] or None
     return text[:EVIDENCE_PATH_LIMIT]
+
+
+def _sanitize_parameter_values(value: Any) -> Any:
+    """Recursively collapse absolute paths embedded in summary parameters."""
+    if isinstance(value, Mapping):
+        return {str(key): _sanitize_parameter_values(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_parameter_values(item) for item in value]
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("/") or ABS_WIN_RE.match(text):
+            return sanitize_path(text)
+    return value
 
 
 def normalize_evidence(value: Any) -> list[dict[str, Any]]:
@@ -554,12 +567,14 @@ class EventLogWriter:
             self._handle.close()
 
     def finalize(self, meta: Mapping[str, Any] | None = None,
-                 extension: "state_catalog.StateExtension | None" = None) -> dict[str, Any]:
+                 extension: "state_catalog.StateExtension | None" = None,
+                 summary_renderer: Callable[[Mapping[str, Any]], str] | None = None) -> dict[str, Any]:
         """关闭写入并生成三层产物，返回 summary.json 内容。"""
         self.close()
         records = read_events(self.events_path)
         return write_bundle(records, self.run_dir, meta=meta, events_path=self.events_path,
-                            extension=extension, layout=self.layout)
+                            extension=extension, layout=self.layout,
+                            summary_renderer=summary_renderer)
 
 
 def write_event_records(records: Sequence[EventRecord], path: Path) -> int:
@@ -982,9 +997,15 @@ def _responsibility(rounds: Sequence[dict[str, Any]], gate: Mapping[str, Any] | 
     优先级：PDU/台架失败 → bench；串口/录音失败或无设备响应 → device；
     仅交付件缺失 → tool；其余异常保持 unknown 并列出待隔离变量。
     """
-    reasons = " ".join(str(item.get("reason") or "") for item in rounds).lower()
+    failed_rounds = [
+        item for item in rounds
+        if str(item.get("status") or "").upper() in STATUS_FAILURE
+    ]
+    if not failed_rounds:
+        return {"layer": "unknown", "basis": "无失败轮次，无需归因", "suspects": []}
+    reasons = " ".join(str(item.get("reason") or "") for item in failed_rounds).lower()
     failed = list(gate.get("failed_checks", [])) if gate else []
-    if any(token in reasons for token in ("pdu", "power", "bench", "插座")):
+    if any(token in reasons for token in ("pdu", "bench", "插座")):
         return {"layer": "bench", "basis": "轮次原因包含 PDU/台架失败", "suspects": []}
     if any(token in reasons for token in ("serial", "com", "recording", "record_open", "capture", "no_data")):
         return {"layer": "device", "basis": "轮次原因包含串口/录音/采集失败", "suspects": []}
@@ -1163,6 +1184,8 @@ def _environment(records: Sequence[EventRecord], meta: Mapping[str, Any]) -> dic
     for key in ("task_dir", "result_dir"):
         if key not in parameters and not _skip(meta_parameters.get(key)):
             parameters[key] = sanitize_path(meta_parameters.get(key))
+    if isinstance(meta_parameters.get("inputs"), Mapping):
+        parameters["inputs"] = _sanitize_parameter_values(meta_parameters["inputs"])
     return {
         "environment": environment,
         "tooling": tooling,
@@ -2546,7 +2569,8 @@ def write_bundle(records: Sequence[EventRecord], out_dir: Path, *,
                  meta: Mapping[str, Any] | None = None,
                  events_path: Path | None = None,
                  extension: "state_catalog.StateExtension | None" = None,
-                 layout: str | None = None) -> dict[str, Any]:
+                 layout: str | None = None,
+                 summary_renderer: Callable[[Mapping[str, Any]], str] | None = None) -> dict[str, Any]:
     """写 tool.log / summary.md / summary.json；返回落盘的 summary。
 
     ``layout`` 决定产物位置：v3 为 ``events/tool.log`` + ``reports/summary.json``，
@@ -2577,7 +2601,7 @@ def write_bundle(records: Sequence[EventRecord], out_dir: Path, *,
     )
     summary_md = result_layout.path(out_dir, "summary_md", layout)
     summary_md.parent.mkdir(parents=True, exist_ok=True)
-    summary_md.write_text(render_summary_md(summary), encoding="utf-8")
+    summary_md.write_text((summary_renderer or render_summary_md)(summary), encoding="utf-8")
     if layout not in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
         # v4 的 tool.log 是运行流水账，由 core 渲染；events.jsonl 和
         # reports/summary.json 已保存机器事实与结论，不再额外生成审计副本。
@@ -2708,15 +2732,23 @@ def verify_bundle(run_dir: Path, *, check_files: bool = False,
         add("SUMMARY_DRIFT", "WARN", "summary.json task_id 与事件重算不一致")
 
     ledger_owned = layout in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN)
-    if tool_log_path is not None and tool_log_path.is_file() and not ledger_owned:
+    if tool_log_path is not None and tool_log_path.is_file():
         tool_log = tool_log_path.read_text(encoding="utf-8")
-        display_format = ("unified" if str((stored.get("meta") or {}).get("display_format", "")).startswith("unified")
-                          else "legacy")
-        rendered = render_tool_log(regenerated, records, display_format=display_format)
-        if rendered != tool_log:
-            add("TOOL_LOG_DRIFT", "ERROR", "tool.log 与事件重算不一致（疑似手工修改）")
-        for problem in validate_tool_log_text(tool_log):
-            add("TOOL_LOG_FORMAT", "ERROR", problem)
+        if ledger_owned:
+            try:
+                from .timeline import ToolLogValidator
+            except ImportError:  # pragma: no cover - direct execution fallback
+                from timeline import ToolLogValidator  # type: ignore
+            for problem in ToolLogValidator().validate_text(tool_log):
+                add("TOOL_LOG_FORMAT", "ERROR", problem)
+        else:
+            display_format = ("unified" if str((stored.get("meta") or {}).get("display_format", "")).startswith("unified")
+                              else "legacy")
+            rendered = render_tool_log(regenerated, records, display_format=display_format)
+            if rendered != tool_log:
+                add("TOOL_LOG_DRIFT", "ERROR", "tool.log 与事件重算不一致（疑似手工修改）")
+            for problem in validate_tool_log_text(tool_log):
+                add("TOOL_LOG_FORMAT", "ERROR", problem)
 
     gate = expected.get("gate") or {}
     if gate and gate.get("gate_pass") is False and expected.get("final_status") == "PASS":
@@ -2729,7 +2761,7 @@ def verify_bundle(run_dir: Path, *, check_files: bool = False,
     if failures:
         add("SOURCE_FAILURE_EVENTS", "WARN", f"源日志含 {len(failures)} 条失败状态事件")
 
-    scan_targets = [events_path, tool_log_path, run_dir / "summary.md", summary_path]
+    scan_targets = [events_path, tool_log_path, summary_md_path, summary_path]
     for path in [item for item in scan_targets if item is not None and item.is_file()]:
         name = path.relative_to(run_dir).as_posix() if path.is_relative_to(run_dir) else path.name
         text = path.read_text(encoding="utf-8", errors="replace")
