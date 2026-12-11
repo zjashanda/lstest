@@ -282,6 +282,18 @@ class _SimDeviceWithPendingImage(_SimDevice):
             replies.put(b"MSpeech ONLINE\n")
 
 
+class _SimDeviceAutoLoop(_SimDevice):
+    def __init__(self):
+        super().__init__()
+        self.loop_emitted = False
+
+    def handle(self, port: str, command: str, replies: queue.Queue) -> None:
+        super().handle(port, command, replies)
+        if command == "flash.clear ota_loop" and self.online_sent and not self.loop_emitted:
+            self.loop_emitted = True
+            replies.put(b"ota_downloader] http://example.test/ota-loop.bin len 1024\n")
+
+
 class _FakeSerial:
     shared: _SimDevice
 
@@ -393,6 +405,46 @@ class FakeSerialRoundTests(unittest.TestCase):
                 handle.write("not a v4 tool line\n")
             codes = {item["code"] for item in eventlog.verify_bundle(run_dir)}
             self.assertIn("TOOL_LOG_FORMAT", codes)
+
+    def test_new_ota_start_after_success_fails_quiet_window(self):
+        _FakeSerial.shared = _SimDeviceAutoLoop()
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = load_ota_profile(PROFILE)
+            timings = dict(profile.timings)
+            timings.update({
+                "power_off_hold_s": 0.01,
+                "post_power_on_wait_s": 0.01,
+                "boot_wait_s": 0.01,
+                "env_reboot_wait_s": 0.01,
+                "command_gap_s": 0.005,
+                "poll_s": 0.005,
+                "version_timeout_s": 2.0,
+                "env_timeout_s": 2.0,
+                "env_set_timeout_s": 2.0,
+                "ota_start_timeout_s": 5.0,
+                "round_timeout_s": 10.0,
+                "online_timeout_s": 5.0,
+            })
+            finish = dict(profile.finish)
+            finish.update({"quiet_window_s": 0.1, "cleanup_timeout_s": 1.0})
+            profile = dataclasses.replace(profile, timings=timings, finish=finish)
+            run_dir = Path(tmp) / "task-x" / "result" / "run"
+            config = OtaRunConfig(
+                expected_version=profile.expected_version,
+                env="sit",
+                break_mode=0,
+                rounds=1,
+                hardware=True,
+                result_root=Path(tmp) / "result",
+                run_dir=run_dir,
+            )
+            result = OtaRunner(profile, resolve_ports(profile), config, serial_factory=_FakeSerial).run()
+            self.assertEqual(result["status"], "FAIL", result)
+            quiet = result["rounds"][0]["facts"]["quiet_window"]
+            self.assertFalse(quiet["ok"])
+            self.assertEqual(quiet["reason"], "AUTO_LOOP_AFTER_PASS")
+            self.assertEqual(quiet["new_ota_starts"], 1)
+            self.assertTrue(quiet["evidence"])
 
     def test_observed_env_survives_missing_final_readback(self):
         _FakeSerial.shared = _SimDeviceNoFinalEnv()

@@ -414,6 +414,7 @@ class OtaState:
     ota_started: bool = False
     start_source: str = ""
     start_at: float | None = None
+    start_signal_index: int = -1
     download_done: bool = False
     download_done_at: float | None = None
     ota_done: bool = False
@@ -468,6 +469,7 @@ class OtaState:
                 self.ota_started = True
                 self.start_source = "ota_start"
                 self.start_at = now
+                self.start_signal_index = len(self.signals) - 1
                 self.online = False
                 self.online_at = None
             if self.planned_cut_stage == "download":
@@ -481,6 +483,7 @@ class OtaState:
                 self.ota_started = True
                 self.start_source = "download_progress_fallback"
                 self.start_at = now
+                self.start_signal_index = len(self.signals) - 1
                 self.online = False
                 self.online_at = None
                 if self.planned_cut_stage == "download":
@@ -490,6 +493,7 @@ class OtaState:
                 self.ota_started = True
                 self.start_source = "download_done_fallback"
                 self.start_at = now
+                self.start_signal_index = len(self.signals) - 1
                 self.online = False
                 self.online_at = None
             if not self.download_done:
@@ -862,11 +866,18 @@ class OtaRunner:
         seconds = max(0.0, _as_float(self.profile.finish.get("quiet_window_s"), 120.0))
         if self.state is None:
             return {"ok": False, "seconds": seconds, "auto_loop": False, "reason": "state missing", "evidence": []}
+        auto_loop = False
+        evidence: list[str] = []
+        seen_done = False
+        for signal in self.state.signals[self.state.start_signal_index + 1:]:
+            if signal.name == "ota_done":
+                seen_done = True
+            elif seen_done and signal.name == "ota_start":
+                auto_loop = True
+                evidence.append(signal.evidence)
         baseline = len(self.state.signals)
         self._drain()
         deadline = self.clock() + seconds
-        auto_loop = False
-        evidence: list[str] = []
         while self.clock() < deadline:
             _, signals = self._drain()
             for signal in signals:
