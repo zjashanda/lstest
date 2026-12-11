@@ -28,16 +28,27 @@ description: 面向新设备项目的通用测试验证与压测框架，提供�
 - v2 的结论只能由 `events.jsonl` 计算：`tool.log`/`summary.md`/`summary.json` 均为确定性渲染物，禁止手改；`gate_pass=false` 时最终状态禁止 PASS。
 - 项目适配器不得自行拼 JSONL 或写 `tool.log`/`summary.*`；必须通过 `EventLogWriter` 或 `TaskArtifacts(structured_events=True)`；设备行用 `write_device_event()` 提交（未识别行自动记 `DEVICE_UNPARSED`）。
 
-## 新 canonical 分层（profile / case / adapter）
+## 五层插件化架构（v5）
 
-lstest 是测试与语音的**唯一 canonical**。项目差异一律落在数据层，禁止沉淀进公共引擎：
+lstest 是测试底座，项目差异只落数据层和场景插件，禁止沉淀进公共内核。完整契约见
+[references/architecture-v5.md](references/architecture-v5.md)。
 
-| 层 | 目录 | 内容 | 禁止 |
+| 层 | 目录/入口 | 内容 | 禁止 |
 |---|---|---|---|
-| 项目差异 | `profiles/<project>/profile.json` | 端口、marker 正则、命名捕获、fixture、覆盖策略、能力声明、溯源 | 不得写进 `scripts/` |
-| 用例期望 | `cases/`（`packs/`、`examples/`、`fa2/`） | 声明式断言、case 元数据、溯源 | 不得是 Python 代码 |
-| 原始记录适配 | `adapters/<project>/` | 只采集原始行并提交 `RawLogRecord`、声明 case 计划 | 不得解析、不得写 `tool.log`、不得复制引擎 |
-| 测试方法知识 | `docs/voice-validation/` | 方法、验证包、失败模式、项目知识、intake 模板 | 不得替代 profile 合同 |
+| Kernel | `scripts/core.py`、`eventlog.py`、`result_layout.py` | 生命周期、v4 目录、事件账本、tool.log、摘要和 gate | 不得识别 OTA、烧录、音频或芯片 |
+| Adapters | `adapters/<project>/`、`serial_capture.py`、`playback.py` | 采集原始行/外部动作，提交 `RawLogRecord` 或结构化事件 | 不得解析业务、不得写 `tool.log`、不得写判定 |
+| Scenarios | `scripts/ota.py`，后续 `burn`、语音、长稳压测 | 编排动作、状态机、检查、证据、finish gate、场景摘要 | 不得复制结果目录逻辑或改内核判定 |
+| Profiles | `profiles/<project>/*.json` | 端口、命令、marker 正则、状态码映射、时序、finish、溯源 | 不得写 Python、不得伪造设备事实 |
+| Task Shell | `scripts/lstest.py` | CLI、参数、任务号、显式 `--run-dir`、装配 | 不得藏项目业务规则 |
+
+公共契约在 `scripts/scenario_api.py`：`CheckRegistry`、`EvidenceIndex`、`FinishGate`、
+`ScenarioRegistry`、`ScenarioDescriptor/Plugin/Context/Outcome`。场景只能通过这些契约写检查、
+证据和完成门禁；Kernel 不反向导入场景。旧 `profiles`、`cases`、`adapters` 目录继续有效，
+分别归入 Profiles、Scenarios 数据和 Adapters 层。
+
+marker 与状态码必须分开：`markers/catalog.json` 的 12 类标记大类保持稳定；marker code 用于
+日志匹配，`write_device_event()` 只接受 `states.py` 已登记的语义状态码。未登记码落
+`DEVICE_UNPARSED` 并产生 `STATE_UNREGISTERED`，不得静默渲染。
 
 断言、归因、覆盖是框架能力，但**期望值必须来自 `cases/`**：
 
@@ -179,6 +190,7 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/profile-driven-migration.md](references/profile-driven-migration.md)
 - [references/profile-schema.md](references/profile-schema.md)
 - [references/marker-backfill.md](references/marker-backfill.md)
+- [references/architecture-v5.md](references/architecture-v5.md)
 - [references/scenario-api.md](references/scenario-api.md)
 - [references/result-log-standard.md](references/result-log-standard.md)
 - [references/result-layout-v4.md](references/result-layout-v4.md)

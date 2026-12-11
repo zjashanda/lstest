@@ -24,6 +24,7 @@
 - `references/project-adapter-template.md`
 - `references/result-log-standard.md`
 - `references/scenario-api.md`
+- `references/architecture-v5.md`
 - `references/structured-event-log-v2.md`
 - `references/state-catalog.md`（设备状态目录/项目扩展/PASS gate）
 - `references/node-integration.md`
@@ -219,6 +220,7 @@ PYTHONPATH=. python -m unittest discover -s lstest/tests -t .
 - [references/profile-driven-log-discovery.md](references/profile-driven-log-discovery.md)
 - [references/profile-driven-migration.md](references/profile-driven-migration.md)
 - [references/profile-schema.md](references/profile-schema.md)
+- [references/architecture-v5.md](references/architecture-v5.md)
 - [references/scenario-api.md](references/scenario-api.md)
 - [references/result-log-standard.md](references/result-log-standard.md)
 - [references/result-layout-v4.md](references/result-layout-v4.md)

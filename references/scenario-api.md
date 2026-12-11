@@ -1,20 +1,48 @@
-# 项目适配 API
+# Scenario API（v5）
 
-项目适配器只通过公开 API 提交原始记录、case 生命周期和主机动作。不得向 `tool.log` 写文本、提交预格式化行、传入自由 key，或调用 legacy 的识别/播放器格式化接口。
+场景插件只依赖 `scripts/scenario_api.py` 的公共契约；内核不反向导入 OTA、烧录、音频或芯片代码。
 
 ```python
-from lstest.scripts.profile import RawLogRecord
+from lstest.scripts.scenario_api import (
+    CheckRegistry,
+    EvidenceIndex,
+    FinishGate,
+    ScenarioDescriptor,
+    ScenarioRegistry,
+)
 
-runtime.freeze_cases(cases, profile_version=profile.schema_version, profile_sha256=profile.sha256)
-runtime.open_case_window(case_id)
-runtime.submit_raw_record(RawLogRecord(
-    text=raw_line, source="<source>", port="<port>", role="<role>",
-    cursor=cursor, sequence=sequence, phase="<stage>",
-    evidence=("serial_logs/serial_<port>_<role>.log#<cursor>",),
-), case_id=case_id)
-runtime.record_case(result)
+registry = CheckRegistry(artifacts, case_id)
+registry.add("ota_started", True, "ota_start", evidence=["serial_logs/csk.log#11"])
+registry.add("download_done", False, "timeout", status="BLOCKED")
+
+evidence = EvidenceIndex()
+evidence.add("ota_start", "serial_logs/csk.log#11", timestamp="2026-12-11 12:00:00", value="url")
+
+gate = FinishGate(artifacts)
+gate.require("cleanup", True, reason="cleanup ack: OK")
+gate.require("quiet_window", True, reason="no new ota_start", seconds=120)
+
+ScenarioRegistry().register(
+    ScenarioDescriptor("ota", "single OTA round", "ark.lstest.ota-profile.v1"),
+    runner,
+)
 ```
 
-case 的 `metadata.timeline` 声明本轮的 `required_facts`、镜像策略、镜像窗口、重复策略和人读原因标签。框架在 case 关闭前透传所有命中事实，关闭时补空值、执行逻辑计数、输出唯一 `[RESULT]`，并写入一行 `results.csv`。
+## 约束
 
-实际音频播报只通过 `runtime.play(...)` 触发；工具日志仅显示播报文本和音频 basename。项目 profile 的播放器规则从设备日志提取播放器事实，不能使用主机内部状态替代设备侧事实。
+- `CheckRegistry.add()` 的 `status` 只能是 `PASS/FAIL/BLOCKED/SKIPPED`；`ok` 仍可作为便捷入参。
+- 同一检查矩阵必须写入 `task.json`、`results.csv`、`events.jsonl` 三处，顺序和内容一致。
+- `EvidenceIndex` 只保留每个 marker 的首末引用和计数；进度类高频事件不要把证据线性放大。
+- `FinishGate` 的结果写入 `facts.finish_checks`，并进入最终 gate；失败不能只写日志。
+- 场景不得自行拼 JSONL、写 `tool.log`、写 `summary.md/json` 或新增项目私有汇总文件。
+- 场景不得把 marker code 直接当状态码；`write_device_event()` 只接受 `states.py` 已登记的状态码。
+
+## 场景生命周期
+
+1. Task Shell 解析 profile、端口和 `--run-dir`，创建 `TaskArtifacts`。
+2. 场景读取 profile，执行动作，持续把串口事实投递给状态机。
+3. 每个检查通过 `CheckRegistry` 注册；证据通过 `EvidenceIndex` 聚合。
+4. 动作结束后执行 `FinishGate`，再交给 `TaskArtifacts.finalize()`。
+5. 摘要由场景 renderer 生成；内核只保证确定性渲染和 gate 一致。
+
+新增场景的验收至少包含：正常 PASS、动作未开始时的 BLOCKED/SKIPPED、完成门禁失败、三处 checks 一致、结果审计零 ERROR。

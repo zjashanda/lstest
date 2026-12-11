@@ -380,6 +380,19 @@ class FakeSerialRoundTests(unittest.TestCase):
             summary = json.loads((run_dir / "reports" / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["final_status"], "PASS")
             self.assertTrue(summary["gate"]["gate_pass"])
+            state_report = summary["state_report"]
+            self.assertGreater(state_report["device_events"], 0)
+            self.assertEqual(state_report["unregistered"], [])
+            self.assertIn("OTA_SUCCESS", state_report["by_code"])
+            self.assertIn("FIRMWARE_VERSION", state_report["by_code"])
+            self.assertFalse(
+                [item for item in eventlog.verify_bundle(run_dir)
+                 if item["code"] == "STATE_UNREGISTERED"]
+            )
+            with (run_dir / "tool.log").open("a", encoding="utf-8") as handle:
+                handle.write("not a v4 tool line\n")
+            codes = {item["code"] for item in eventlog.verify_bundle(run_dir)}
+            self.assertIn("TOOL_LOG_FORMAT", codes)
 
     def test_observed_env_survives_missing_final_readback(self):
         _FakeSerial.shared = _SimDeviceNoFinalEnv()

@@ -26,6 +26,27 @@ v2 补充的硬规则（v1 未覆盖）：
 - 设备状态码必须登记在 [state-catalog.md](state-catalog.md) 或项目扩展；未登记码落 `DEVICE_UNPARSED` 并保留 `raw_code`，不得静默渲染。
 - `tool.log`/`summary.md`/`summary.json` 只能由 `events.jsonl` 确定性生成，手改会被 `verify` 判漂移。
 
+## 场景检查与完成门禁
+
+- 场景检查必须通过 `CheckRegistry` 注册；同一矩阵同时写入 `task.json` 的
+  `summary.rounds[].facts.checks`、`results.csv` 的 `facts_json.checks` 和
+  `events.jsonl` 的 `CASE_RESULT.actual.checks`，三处内容和顺序一致。
+- 检查状态只允许 `PASS/FAIL/BLOCKED/SKIPPED`。动作未开始时上游检查为 `BLOCKED`，下游检查为
+  `SKIPPED`，不得把未执行写成 `FAIL` 或 `PASS`。
+- 场景结束后的 cleanup、静默窗口、设备事件等由 `FinishGate` 记录在 `facts.finish_checks`，
+  `TaskArtifacts.finalize()` 再合并为 `summary.gate.checks`（如 `finish.cleanup`）。
+- `events/raw/` 只外置超过 4 KiB 的 payload；小事件保留内联，不能为几十字节的小事件生成外置文件。
+- OTA 等场景使用自己的摘要 renderer；不得套用 ASR 播报指标，也不得生成
+  `reports/ota_summary.json` 或 `reports/events-tool.log`。
+
+## marker code 与设备状态码
+
+- `markers/catalog.json` 的 12 类标记大类保持稳定；marker code 只描述日志标记。
+- `write_device_event()` 的 `code` 必须是 `states.py` 已登记的语义状态码；未登记会落
+  `DEVICE_UNPARSED`，并在 `eventlog verify` 产生 `STATE_UNREGISTERED`。
+- 场景可以把 marker code 与状态码分开声明（OTA 使用 profile 的 `marker_codes` / `state_codes`）。
+  这样 `tool.log` 仍显示原始 marker，`DEVICE` 和 `summary.state_report` 使用可汇总的状态码。
+
 ## v1：四产物（兼容层）
 
 每次 v1 任务只生成：

@@ -66,6 +66,18 @@ DEFAULT_MARKER_CODES: dict[str, str] = {
     "env_set_done": "envSetDone",
     "assert": "fatal",
 }
+DEFAULT_STATE_CODES: dict[str, str] = {
+    "ota_start": "OTA_START",
+    "download_progress": "OTA_START",
+    "download_done": "OTA_START",
+    "ota_done": "OTA_SUCCESS",
+    "online": "CLOUD_ONLINE",
+    "version": "FIRMWARE_VERSION",
+    "boot_reason": "REBOOT_REASON",
+    "env": "DEVICE_MODE",
+    "env_set_done": "DEVICE_ACK",
+    "assert": "ERROR",
+}
 DEFAULT_FINISH: dict[str, Any] = {
     "quiet_window_s": 120.0,
     "cleanup_timeout_s": 10.0,
@@ -121,6 +133,7 @@ class OtaProfile:
     markers: Mapping[str, re.Pattern[str]]
     marker_roles: Mapping[str, tuple[str, ...]]
     marker_codes: Mapping[str, str]
+    state_codes: Mapping[str, str]
     finish: Mapping[str, Any]
     timings: Mapping[str, float]
     normal_boot_reasons: tuple[str, ...]
@@ -250,6 +263,14 @@ def load_ota_profile(path: Path | str) -> OtaProfile:
             if text:
                 marker_codes[str(key)] = text
 
+    state_codes = dict(DEFAULT_STATE_CODES)
+    raw_states = payload.get("state_codes")
+    if isinstance(raw_states, Mapping):
+        for key, value in raw_states.items():
+            text = str(value or "").strip()
+            if text:
+                state_codes[str(key)] = text
+
     finish = dict(DEFAULT_FINISH)
     raw_finish = payload.get("finish")
     if isinstance(raw_finish, Mapping):
@@ -287,6 +308,7 @@ def load_ota_profile(path: Path | str) -> OtaProfile:
         markers=markers,
         marker_roles=marker_roles,
         marker_codes=marker_codes,
+        state_codes=state_codes,
         finish=finish,
         timings=timings,
         normal_boot_reasons=tuple(str(item) for item in payload.get("normal_boot_reasons", ())),
@@ -671,12 +693,13 @@ class OtaRunner:
     def _emit_signal(self, signal: OtaSignal) -> None:
         if self.artifacts is None:
             return
-        code = self.profile.marker_codes.get(signal.name)
-        if code:
+        marker_code = self.profile.marker_codes.get(signal.name)
+        state_code = self.profile.state_codes.get(signal.name)
+        if state_code:
             try:
                 self.artifacts.write_device_event(
                     signal.event.line,
-                    code=code,
+                    code=state_code,
                     port_role=signal.event.role,
                     host_time=signal.event.timestamp,
                     message=f"{signal.name}: {signal.value}" if signal.value else signal.name,
@@ -697,7 +720,8 @@ class OtaRunner:
             message=f"{signal.name}: {signal.value}" if signal.value else signal.name,
             task_log=True,
             ota_marker=signal.name,
-            device_code=code or "",
+            marker_code=marker_code or "",
+            device_code=state_code or "",
             value=signal.value,
             port=signal.event.port,
             role=signal.event.role,
@@ -1275,6 +1299,7 @@ class OtaRunner:
             "break_mode": self.config.break_mode,
             "finish": dict(self.profile.finish),
             "marker_codes": dict(self.profile.marker_codes),
+            "state_codes": dict(self.profile.state_codes),
             "rounds": items,
         }
 

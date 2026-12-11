@@ -47,6 +47,25 @@ class ResultLayoutTests(unittest.TestCase):
         self.assertTrue((artifacts.run_dir / "serial_logs").is_dir())
         self.assertTrue((artifacts.run_dir / "burn_logs").is_dir())
 
+    def test_raw_externalization_only_for_large_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            writer = eventlog.EventLogWriter(
+                run_dir, "t1", raw_min_bytes=4096, layout=LAYOUT_V4,
+            )
+            writer.emit("SMALL_RAW", raw={"line": "small"})
+            writer.emit("LARGE_RAW", raw={"line": "x" * 5000})
+            writer.close()
+
+            events = [
+                json.loads(line)
+                for line in (run_dir / "events" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertFalse(events[0]["raw_ref"])
+            self.assertTrue(events[1]["raw_ref"]["path"].startswith("events/raw/"))
+            self.assertTrue((run_dir / events[1]["raw_ref"]["path"]).is_file())
+            self.assertTrue(list((run_dir / "events" / "raw").glob("*.json")))
+
     def test_taskartifacts_defaults_to_v4(self):
         self.artifacts = TaskArtifacts(self.result_root, "NOAH-999")
         self.assertEqual(self.artifacts.layout, LAYOUT_V4)

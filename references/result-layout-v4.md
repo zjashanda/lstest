@@ -39,6 +39,11 @@ reports/summary.md      # 人类摘要
 这些是附加证据包，不替代六项核心；`reports/summary.*` 只能由事件确定性生成。
 不得再生成 `reports/events-tool.log`、`reports/ota_summary.json` 等自造汇总。
 
+启用结构化事件后，`task.json` 的 `summary.rounds[].facts.checks`、`results.csv` 的
+`facts_json.checks` 和 `events.jsonl` 的 `CASE_RESULT.actual.checks` 必须为同一检查矩阵；
+`facts.finish_checks` 记录 cleanup、静默窗口、设备事件等完成门禁。`events/raw/` 只外置
+超过 4 KiB 的 payload，小事件保持内联。
+
 ## 校验
 
 ```powershell
