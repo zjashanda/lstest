@@ -34,7 +34,7 @@ def _nonnegative_int(rule: Mapping[str, Any], name: str, default: int) -> int:
 
 
 def _serial_rel_dir(artifacts: Any | None) -> str:
-    """证据引用前缀：v3 为 ``logs/serial``，旧布局为 ``serial_logs``。"""
+    """证据引用前缀：v4 为 ``serial_logs``，v3 为 ``logs/serial``，v1 为 ``serial_logs``。"""
     return str(getattr(artifacts, "serial_rel_dir", "") or "serial_logs")
 
 

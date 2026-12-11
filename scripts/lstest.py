@@ -18,21 +18,32 @@ for import_root in (PROJECT_ROOT, SCRIPT_ROOT):
         sys.path.insert(0, str(import_root))
 
 try:
-    from .audio_synthesis import (
-        DEFAULT_VOICE, load_text_manifest, synthesize_indextts, synthesize_manifest,
-    )
     from .core import ConnectionSpec
     from .device_snapshot import DeviceSnapshot, load_device_snapshot
+    from .ota import run_ota
     from .profile import DeviceProfile, ProfileError
     from .smoke import run_smoke
 except ImportError:
-    from audio_synthesis import (
-        DEFAULT_VOICE, load_text_manifest, synthesize_indextts, synthesize_manifest,
-    )
     from core import ConnectionSpec
     from device_snapshot import DeviceSnapshot, load_device_snapshot
+    from ota import run_ota
     from profile import DeviceProfile, ProfileError
     from smoke import run_smoke
+
+try:
+    from .audio_synthesis import (
+        DEFAULT_VOICE, load_text_manifest, synthesize_indextts, synthesize_manifest,
+    )
+except ImportError:
+    try:
+        from audio_synthesis import (
+            DEFAULT_VOICE, load_text_manifest, synthesize_indextts, synthesize_manifest,
+        )
+    except ImportError:
+        DEFAULT_VOICE = "付小春"
+        load_text_manifest = None
+        synthesize_indextts = None
+        synthesize_manifest = None
 
 
 
@@ -157,9 +168,9 @@ def parser() -> argparse.ArgumentParser:
     dual.add_argument("--skip-probe", action="store_true")
     eventlog = sub.add_parser("eventlog", help="结构化事件日志 v2：导入旧日志、渲染人读产物、校验一致性")
     eventlog_sub = eventlog.add_subparsers(dest="eventlog_command", required=True)
-    build = eventlog_sub.add_parser("build", help="把旧版 29 字段平铺日志迁移为 events.jsonl + run.log + summary")
+    build = eventlog_sub.add_parser("build", help="把旧版 29 字段平铺日志迁移为 events.jsonl + v2/v3 兼容结果目录")
     build.add_argument("--legacy", type=Path, required=True, help="旧版平铺块日志（只读，不修改）")
-    build.add_argument("--out-dir", type=Path, required=True, help="新的 v2 结果目录")
+    build.add_argument("--out-dir", type=Path, required=True, help="新的 v2/v3 兼容结果目录")
     build.add_argument("--task-id", default=None)
     build.add_argument("--meta", type=Path, default=None, help="任务上下文 JSON（title/purpose/scope/inputs 等）")
     build.add_argument("--markers", type=Path, default=None, help="设备 marker 表 JSON；提供后从 raw 派生 DEVICE 状态事件")
@@ -168,13 +179,13 @@ def parser() -> argparse.ArgumentParser:
                        help="项目状态扩展 JSON（lstest.state-extension.v1），用于登记 P_ 码与别名")
     for _layout_cmd in (build,):
         _layout_cmd.add_argument("--layout", choices=("v3", "v2"), default=None,
-                                 help="产物布局：v3（默认新任务）或 v2（旧根目录布局）")
-    render = eventlog_sub.add_parser("render", help="从已有 events.jsonl 重新生成 run.log / summary.md / summary.json")
+                                 help="产物布局：v3（legacy 导入默认）或 v2（旧根目录布局）")
+    render = eventlog_sub.add_parser("render", help="从已有 events.jsonl 重新生成 v4 ledger 或 v2/v3 兼容产物")
     render.add_argument("--run-dir", type=Path, required=True)
     render.add_argument("--meta", type=Path, default=None)
     render.add_argument("--state-extension", type=Path, default=None)
     render.add_argument("--layout", choices=("v3", "v2"), default=None,
-                        help="产物布局：v3（默认）或 v2（旧根目录布局）")
+                        help="产物布局：v3（legacy 兼容）或 v2（旧根目录布局）")
     verify = eventlog_sub.add_parser("verify", help="校验 v2 目录：schema、序号、重算一致、判定冲突、路径泄漏")
     verify.add_argument("--run-dir", type=Path, required=True)
     verify.add_argument("--check-files", action="store_true", help="同时校验证据文件存在与 SHA-256")
@@ -204,12 +215,12 @@ def parser() -> argparse.ArgumentParser:
     state_pcov.add_argument("--unparsed", default="")
     state_pcov.add_argument("--output", type=Path, default=None)
 
-    result = sub.add_parser("result", help="结果目录布局 v3：审计、迁移、README 与 manifest")
+    result = sub.add_parser("result", help="结果目录布局：v4 审计、v1/v2/v3 迁移与 manifest")
     result_sub = result.add_subparsers(dest="result_command", required=True)
     result_audit = result_sub.add_parser("audit", help="审计根目录越界项与旧布局产物（只读）")
     result_audit.add_argument("--run-dir", type=Path, required=True)
     result_audit.add_argument("--json", action="store_true")
-    result_migrate = result_sub.add_parser("migrate", help="把旧布局迁移到 v3；默认 dry-run")
+    result_migrate = result_sub.add_parser("migrate", help="把 v1/v2/v3 旧布局迁移到统一结构；默认 dry-run")
     result_migrate.add_argument("--run-dir", type=Path, required=True)
     result_migrate.add_argument("--apply", action="store_true", help="真正执行移动；不覆盖已有目标")
     result_migrate.add_argument("--task-id", default=None)
@@ -237,6 +248,19 @@ def parser() -> argparse.ArgumentParser:
         "--device-snapshot", type=Path,
         help="device-io 产出的 snapshot/role-map JSON，指定后端口全部来自该文档",
     )
+    ota = sub.add_parser("ota", help="OTA download/upgrade with version, env and power-cut checks")
+    ota.add_argument("--profile", type=Path, required=True)
+    ota.add_argument("--port", action="append", default=[], help="role=COMx or COMx:role")
+    ota.add_argument("--device-snapshot", type=Path)
+    ota.add_argument("--expected-version", default="")
+    ota.add_argument("--env", default="sit")
+    ota.add_argument("--break-mode", type=int, default=5, choices=(0, 1, 2, 5))
+    ota.add_argument("--rounds", type=int, default=1)
+    ota.add_argument("--seed", type=int, default=None)
+    ota.add_argument("--result-root", type=Path, default=Path("result"))
+    ota.add_argument("--run-dir", type=Path, default=None)
+    ota.add_argument("--session-file", type=Path, default=None)
+    ota.add_argument("--hardware", action="store_true", help="open serial ports and drive the device")
     for name in ("init", "smoke"):
         command = sub.add_parser(name, help="执行基础初始化 smoke")
         command.add_argument("--profile", type=Path, required=True)
@@ -434,11 +458,13 @@ def run_result_command(args: argparse.Namespace) -> int:
         else:
             print(text)
         return 0
+    layout = result_layout.detect_layout(run_dir)
     if getattr(args, "ref", None):
         found = result_layout.resolve_relative(run_dir, args.ref)
         print(json.dumps({
             "ref": args.ref,
-            "normalized": result_layout.normalize_reference(args.ref),
+            "layout": layout,
+            "normalized": result_layout.normalize_reference(args.ref, layout),
             "path": str(found) if found is not None else None,
             "exists": found is not None,
         }, ensure_ascii=False, indent=2))
@@ -450,7 +476,8 @@ def run_result_command(args: argparse.Namespace) -> int:
     found = result_layout.resolve(run_dir, args.name)
     print(json.dumps({
         "name": args.name,
-        "canonical": result_layout.ENTRIES[args.name].rel,
+        "layout": layout,
+        "canonical": result_layout.canonical_paths(layout).get(args.name),
         "path": str(found) if found is not None else None,
         "exists": found is not None,
     }, ensure_ascii=False, indent=2))
@@ -466,8 +493,10 @@ def main(argv: list[str] | None = None) -> int:
                 "dynamic-serial", "profile", "evidence", "basic-smoke", "safe-stop",
                 "indextts-tts", "audio-device-scan", "laid-installer", "device-key-playback",
                 "structured-event-log-v2",
+                "result-layout-v4",
                 "result-layout-v3",
                 "state-catalog",
+                "ota-upgrade",
             ],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else "\n".join(payload["capabilities"]))
@@ -480,6 +509,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "state":
             return run_state_command(args)
         if args.command == "tts":
+            if synthesize_indextts is None:
+                raise RuntimeError("lstts_core is required for tts")
             text = args.text
             if args.text_file is not None:
                 text = args.text_file.read_text(encoding="utf-8").strip()
@@ -490,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
         if args.command == "tts-manifest":
+            if synthesize_manifest is None:
+                raise RuntimeError("lstts_core is required for tts-manifest")
             payload = synthesize_manifest(
                 load_text_manifest(args.input), args.output_dir, args.manifest_output,
                 voice=args.voice, emotion=args.emotion,
@@ -499,6 +532,23 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if payload["status"] == "PASS" else 2
         if args.command == "audio":
             return run_audio_tool(args)
+        if args.command == "ota":
+            payload = run_ota(
+                args.profile,
+                ports=args.port,
+                device_snapshot=args.device_snapshot,
+                expected_version=args.expected_version,
+                env=args.env,
+                break_mode=args.break_mode,
+                rounds=args.rounds,
+                hardware=args.hardware,
+                result_root=args.result_root,
+                run_dir=args.run_dir,
+                session_file=args.session_file,
+                seed=args.seed,
+            )
+            print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+            return 0 if str(payload.get("status")) in {"PASS", "EXPECTED"} else 2
         if args.baudrate <= 0 and args.port:
             raise ValueError("--baudrate must be positive when ports are supplied")
         ports = parse_ports(args.port, args.baudrate) if args.port else []

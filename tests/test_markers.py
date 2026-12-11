@@ -26,6 +26,14 @@ CATALOG = {
 PROFILE = {
     "schema_version": 1,
     "profile_id": "demo",
+    "custom_codes": [
+        {
+            "code": "legacy-rule-without-code",
+            "desc": "旧启动阶段标记",
+            "value_semantics": "匹配 bootloader application 的原始文本",
+            "sample": ">>>> bootloader application >>>>",
+        }
+    ],
     "event_rules": [
         {
             "rule_id": "demo-ap-wakeup",

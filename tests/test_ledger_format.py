@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lstest.scripts.core import TaskArtifacts
+from lstest.scripts.core import CaseResult, TaskArtifacts
 from lstest.scripts.result_layout import LAYOUT_V4, ROOT_ALLOWED_V4
 
 
@@ -39,23 +39,39 @@ class LedgerFormatTests(unittest.TestCase):
     def test_line_format_is_asctime_level_tag(self):
         self.artifacts.emit("SERIAL_OPEN", message="串口 COM6 已打开", port="COM6", role="CSK6_A", baudrate=115200)
         line = self.last_line()
-        self.assertRegex(line, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - INFO\s - \[SERIAL\]")
+        self.assertRegex(line, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - INFO - \[SYSTEM\] ")
+        self.assertEqual(line.count(" - "), 2, line)
+        self.assertNotRegex(line, r" - INFO {2,}- ")
         self.assertIn("COM6(CSK6_A)", line)
         self.assertIn("串口 COM6 已打开", line)
         self.assertNotIn("channel=", line)
         self.assertNotIn("port=COM6", line)
 
-    def test_level_is_padded_and_error_kept(self):
-        self.artifacts.emit("SERIAL_LOSS", level="ERROR", message="COM6 丢失", port="COM6")
-        self.assertIn(" - ERROR - [SERIAL] ", self.last_line())
+    def test_timeline_lines_use_the_same_asctime_format(self):
+        self.artifacts.timeline_case_start("c1")
+        self.artifacts.timeline_fact("c1", "WAKE", "raw wake", epoch=0)
+        self.artifacts.record_case(CaseResult(case_id="c1", raw_status="PASS", reviewed_status="PASS"))
+        lines = [line for line in self.read_tool().splitlines() if line]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertRegex(
+                line,
+                r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (INFO|WARN|ERROR|DEBUG) - \[[A-Z]+\] ",
+            )
+        self.assertIn("[CASE] 1/1 START", self.read_tool())
 
-    def test_round_blank_line(self):
+    def test_error_level_is_kept_without_padding(self):
+        self.artifacts.emit("SERIAL_LOSS", level="ERROR", message="COM6 丢失", port="COM6")
+        self.assertIn(" - ERROR - [SYSTEM] ", self.last_line())
+        self.assertNotIn(" - ERROR  - ", self.last_line())
+
+    def test_round_blank_line_is_suppressed_in_v4(self):
         self.artifacts.emit("CASES_FROZEN", message="用例已冻结", round=1)
         before = self.read_tool()
         self.artifacts.blank_line()
         after = self.read_tool()
-        self.assertTrue(after.startswith(before))
-        self.assertTrue(after.endswith("\n\n"))
+        self.assertEqual(after, before)
+        self.assertFalse([line for line in after.splitlines() if not line.strip()])
 
     def test_burn_log_path_is_under_burn_logs(self):
         path = self.artifacts.burn_log_path("burn", 1)
@@ -100,8 +116,8 @@ class LedgerFormatTests(unittest.TestCase):
         self.artifacts.emit_paths(assets=r"D:\zhsh\workspace\assets",
                                   tools=r"D:\zhsh\workspace\tools")
         text = self.read_tool()
-        self.assertIn("[ENV] assets=D:\\zhsh\\workspace\\assets", text)
-        self.assertIn("[ENV] tools=D:\\zhsh\\workspace\\tools", text)
+        self.assertIn("[COMMAND] assets=D:\\zhsh\\workspace\\assets", text)
+        self.assertIn("[COMMAND] tools=D:\\zhsh\\workspace\\tools", text)
 
     def test_emit_action_without_case_has_no_audio(self):
         self.artifacts.emit_action("上电", detail="uut-switch1.on")
@@ -121,7 +137,7 @@ class LedgerFormatTests(unittest.TestCase):
     def test_timeline_lines_use_ledger_format(self):
         self.artifacts.timeline.system("任务开始: task=NOAH-999")
         line = self.last_line()
-        self.assertRegex(line, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - INFO\s - \[TASK\] 任务开始")
+        self.assertRegex(line, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - INFO - \[SYSTEM\] 任务开始")
 
     def test_render_failure_does_not_break_emit(self):
         self.artifacts._tool_block = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
@@ -129,6 +145,8 @@ class LedgerFormatTests(unittest.TestCase):
         text = self.read_tool()
         self.assertIn("tool.log 渲染失败", text)
         self.assertIn("RuntimeError", text)
+        self.assertIn("[ERROR]", text)
+        self.assertNotIn("[ANOMALY]", text)
 
     def test_emit_action_tolerates_missing_case_metadata(self):
         self.artifacts.emit_action("播报", case_id="nope", attempt=1)
@@ -157,7 +175,7 @@ class LedgerFormatTests(unittest.TestCase):
             run = task / "result" / "202611251628"
             (run / "serial_logs").mkdir(parents=True)
             (run / "burn_logs").mkdir()
-            (run / "tool.log").write_text("2026-11-25 16:28:45,810 - INFO  - [TASK] start\n", encoding="utf-8")
+            (run / "tool.log").write_text("2026-11-25 16:28:45,810 - INFO - [SYSTEM] start\n", encoding="utf-8")
             (run / "cases.csv").write_text("case_order,case_id\n1,G1\n", encoding="utf-8")
             (run / "results.csv").write_text("case_id,status\nG1,PASS\n", encoding="utf-8")
             (run / "task.json").write_text(_json.dumps({"task": {"task_id": "NOAH-415"}}), encoding="utf-8")
@@ -172,7 +190,7 @@ class LedgerFormatTests(unittest.TestCase):
             run = task / "result" / "202611251631"
             (run / "serial_logs").mkdir(parents=True)
             (run / "burn_logs").mkdir()
-            (run / "tool.log").write_text("2026-11-25 16:31:46,514 - INFO  - [TASK] start\n", encoding="utf-8")
+            (run / "tool.log").write_text("2026-11-25 16:31:46,514 - INFO - [SYSTEM] start\n", encoding="utf-8")
             (run / "cases.csv").write_text("case_order,case_id\n1,G1\n", encoding="utf-8")
             (run / "results.csv").write_text("case_id,status\nG1,PASS\n", encoding="utf-8")
             (run / "task.json").write_text(_json.dumps({"task": {"task_id": "hisense001_10rounds"}}), encoding="utf-8")
@@ -235,8 +253,8 @@ class MarkerPolicyTests(unittest.TestCase):
                                                  value="hai3 xin4")])
             artifacts.finalize("PASS", "x")
             text = (artifacts.run_dir / "tool.log").read_text(encoding="utf-8")
-            self.assertIn("[MARK] csk(COM4): intent: hai3 xin4", text)
-            self.assertRegex(text, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - INFO\s - \[MARK\]")
+            self.assertIn("[DEVICE] csk(COM4): intent: hai3 xin4", text)
+            self.assertRegex(text, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - INFO - \[DEVICE\]")
 
     def test_bare_marker_is_rejected_by_validator(self):
         from lstest.scripts.timeline import ToolLogValidator
@@ -244,7 +262,7 @@ class MarkerPolicyTests(unittest.TestCase):
         errors = ToolLogValidator().validate_text("  csk(COM4): watchdog: 2915\n")
         self.assertTrue(any("缺少时间戳" in e for e in errors), errors)
 
-    def test_task_id_mismatch_is_reported(self):
+    def test_task_id_is_independent_of_timestamp_directory(self):
         import json as _json
         from lstest.scripts.timeline import ToolLogValidator
 
@@ -252,23 +270,35 @@ class MarkerPolicyTests(unittest.TestCase):
             run = Path(tmp) / "202611251540"
             (run / "serial_logs").mkdir(parents=True)
             (run / "burn_logs").mkdir()
-            (run / "tool.log").write_text("2026-11-25 15:40:04,962 - INFO  - [TASK] start\n", encoding="utf-8")
+            (run / "tool.log").write_text("2026-11-25 15:40:04,962 - INFO - [SYSTEM] start\n", encoding="utf-8")
             (run / "cases.csv").write_text("case_order,case_id\n1,G1\n", encoding="utf-8")
             (run / "results.csv").write_text("case_id,status\nG1,PASS\n", encoding="utf-8")
             (run / "task.json").write_text(_json.dumps({"task": {"task_id": "hisense001_10rounds"}}), encoding="utf-8")
             errors = ToolLogValidator().validate_run(run)
-            self.assertTrue(any("不一致" in e for e in errors), errors)
+            self.assertEqual(errors, [])
 
 
 class RunDirLayoutTests(unittest.TestCase):
     def _make_run(self, root: Path, stamp: str = "202611251447") -> Path:
         run = root / stamp
-        (run / "serial_logs").mkdir(parents=True)
-        (run / "burn_logs").mkdir()
-        (run / "tool.log").write_text("2026-11-25 14:47:00,123 - INFO  - [TASK] start\n", encoding="utf-8")
-        (run / "cases.csv").write_text("case_order,case_id\n1,G1\n", encoding="utf-8")
-        (run / "results.csv").write_text("case_id,status\nG1,PASS\n", encoding="utf-8")
-        (run / "task.json").write_text("{}", encoding="utf-8")
+        artifacts = TaskArtifacts(root, root.parent.name, run_dir=run, structured_events=True)
+        artifacts.freeze_cases([{"case_id": "c1", "scenario": "demo"}])
+        artifacts.timeline_case_start("c1")
+        artifacts.record_case(CaseResult(
+            case_id="c1",
+            raw_status="PASS",
+            reviewed_status="PASS",
+            facts={"attempts_total": 1, "first_success_attempt": 1},
+        ))
+        summary = artifacts.finalize("PASS", "fixture")
+        artifacts.write_task_manifest(
+            status=summary["final_status"],
+            reason=summary["reason"],
+            started_at="2026-11-25 14:47:00",
+            ended_at=summary["ended_at"],
+            inputs={"mode": "fixture"},
+            summary={"status": summary["final_status"]},
+        )
         return run
 
     def test_run_dir_is_detected_as_v4_run(self):

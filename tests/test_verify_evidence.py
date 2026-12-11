@@ -16,8 +16,8 @@ def build(root: Path, *, gate_ok: bool = True, task_id: str = "NOAH-999",
     (run / "serial_logs").mkdir(parents=True)
     (run / "burn_logs").mkdir()
     (run / "tool.log").write_text(
-        "2026-11-26 10:00:00,000 - INFO  - [TASK] start\n"
-        "2026-11-26 10:00:01,000 - INFO  - [MARK] csk(COM4): intent: hello haier\n",
+        "2026-11-26 10:00:00,000 - INFO - [SYSTEM] start\n"
+        "2026-11-26 10:00:01,000 - INFO - [DEVICE] csk(COM4): intent: hello haier\n",
         encoding="utf-8")
     (run / "cases.csv").write_text("case_order,case_id\n1,G1\n", encoding="utf-8")
     (run / "results.csv").write_text("case_id,final_status\nG1,PASS\n", encoding="utf-8")
@@ -91,7 +91,7 @@ class VerifyEvidenceTests(unittest.TestCase):
         task, run = build(self.root,
                           serial_text="[2026-11-26T09:00:01+08:00] COM4 A #1 keyword:hello haier\n")
         with (run / "tool.log").open("a", encoding="utf-8") as fh:
-            fh.write("2026-11-26 23:00:00,000 - INFO  - [MARK] csk(COM4): intent: hello haier\n")
+            fh.write("2026-11-26 23:00:00,000 - INFO - [DEVICE] csk(COM4): intent: hello haier\n")
         report = verify_evidence.verify(run, task)
         self.assertFalse(report["ok"])
 

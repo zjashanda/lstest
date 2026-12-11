@@ -35,7 +35,7 @@
 
 ```text
 端口重连：最多 10 次，退避 1,2,4,8,16,30,30,... 秒；成功即重置计数
-同端口连续失败：3 次 → 熔断该端口，标 [ANOMALY] code=port_fused，不影响其它端口
+同端口连续失败：3 次 → 熔断该端口，标 [ERROR] code=port_fused，不影响其它端口
 同 code 连续失败：3 次 → BLOCKED（避免无限刷同一条错误）
 全局重连过多：单任务累计 > 50 次 → NEEDS_REVIEW（链路质量存疑）
 ```
@@ -45,13 +45,13 @@
 每行格式固定：
 
 ```text
-[ANOMALY] code=<bad_ts|parse|decode|reconnect|rotate|port_fused> action=<skip|reconnect|degrade|fuse> attempt=<n>/<max> detail=<简报> raw=<截断原文>
+[ERROR] code=<bad_ts|parse|decode|reconnect|rotate|port_fused> action=<skip|reconnect|degrade|fuse> attempt=<n>/<max> detail=<简报> raw=<截断原文>
 ```
 
 单元汇总带计数：
 
 ```text
-[TASK] R2 board1 ota_round sn=749 SUCCESS total=604.1s clock=dev anomalies=3 recovered=3 skipped=0 blocked=0
+[SUMMARY] R2 board1 ota_round sn=749 SUCCESS total=604.1s clock=dev anomalies=3 recovered=3 skipped=0 blocked=0
 ```
 
 规则：
@@ -129,7 +129,7 @@ def main() -> int:
 | 裸 `except:`（含 KeyboardInterrupt） | 连停止信号都被吃掉 |
 | 用 `try/except` 兜住逻辑 bug（KeyError/TypeError） | 把代码缺陷伪装成"数据脏" |
 | 只重试不计数、不设上限 | 死循环刷屏，掩盖故障 |
-| 自愈后不写 `[ANOMALY]` | 无法统计，无法复盘 |
+| 自愈后不写 `[ERROR]` | 无法统计，无法复盘 |
 | 时间戳越界直接抛异常 | 真实事故：marker 崩溃、采集断 626 秒 |
 
 ## 7. 测试要求（必须可离线验证）
@@ -137,7 +137,7 @@ def main() -> int:
 | 用例 | 断言 |
 |---|---|
 | 假串口连续抛 `SerialException` 3 次后恢复 | 进程不退出；`reconnect` 计数=3；恢复后继续产出行；未误报 BLOCKED |
-| 注入 `2026-00-00` 时间戳 | `[ANOMALY] code=bad_ts action=degrade`；PID 不变；后续行正常；`ts_source=collector` |
+| 注入 `2026-00-00` 时间戳 | `[ERROR] code=bad_ts action=degrade`；PID 不变；后续行正常；`ts_source=collector` |
 | 注入半截 JSON | 跳过该行；`parse` 计数 +1；后续行正常 |
 | 写盘不可用 | `BLOCKED_DISK_FULL`，且不继续吞数据 |
 | profile 非法正则 | 加载期拒载，`BLOCKED_PROFILE_CONTRACT` |
@@ -146,7 +146,7 @@ def main() -> int:
 
 | 检查 | 通过标准 |
 |---|---|
-| 进程 | 整轮无退出；有重启则带 `[TASK] restart` 与原因 |
+| 进程 | 整轮无退出；有重启则带 `[SYSTEM] restart` 与原因 |
 | 计数闭合 | `anomalies == recovered + skipped + blocked` |
 | 缺口可见 | 断流有起止时间与丢失量 |
 | 数据校验 | 时间戳越界已降级并标 `ts_source` |

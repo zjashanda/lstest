@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import ast
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -67,24 +68,76 @@ def sanitize_url(value: Any) -> str:
     return urlunsplit((parsed.scheme, host, parsed.path, query, ""))
 
 
-def short_evidence(values: Iterable[Any] | Any) -> str:
-    """Convert a serial cursor reference into a compact human-facing pointer."""
-    if isinstance(values, (str, bytes)) or values is None:
-        refs = [values]
-    else:
-        refs = list(values)
-    for item in refs:
-        text = str(item or "").strip()
-        if not text:
-            continue
-        match = re.search(r"serial_([^_./\\]+)(?:_[^./\\]+)?\.log#(\d+)", text, flags=re.IGNORECASE)
+SERIAL_PORT_RE = re.compile(r"(?i)(COM\d+|tty(?:USB|S|AMA|ACM)\d+)")
+
+
+def _is_cursor(value: Any) -> bool:
+    return bool(re.fullmatch(r"\d+", str(value or "").strip()))
+
+
+def _evidence_refs(values: Any) -> Iterable[Any]:
+    """Flatten evidence containers while preserving ``(path, cursor)`` pairs."""
+    if isinstance(values, (list, tuple, set)):
+        if len(values) == 2 and _is_cursor(next(iter(values[1:2]))):
+            yield values
+            return
+        for item in values:
+            yield from _evidence_refs(item)
+        return
+    if isinstance(values, (str, bytes)):
+        text = values.decode("utf-8", "replace") if isinstance(values, bytes) else values
+        stripped = text.strip()
+        if stripped[:1] in {"(", "["}:
+            try:
+                parsed = ast.literal_eval(stripped)
+            except (SyntaxError, ValueError):
+                parsed = None
+            if isinstance(parsed, (list, tuple, set)):
+                yield from _evidence_refs(parsed)
+                return
+        yield text
+        return
+    if values is not None:
+        yield values
+
+
+def _short_evidence_item(item: Any) -> str:
+    if isinstance(item, (list, tuple)) and len(item) == 2 and _is_cursor(item[1]):
+        path = str(item[0] or "")
+        cursor = str(item[1]).strip()
+        match = SERIAL_PORT_RE.search(path)
         if match:
-            return f"{match.group(1)}#{match.group(2)}"
-        cursor = re.search(r"#(\d+)$", text)
-        if cursor:
-            return f"#{cursor.group(1)}"
-        return text
-    return ""
+            return f"{match.group(1).upper()}#{cursor}"
+        text = path
+    else:
+        text = str(item or "").strip()
+    if not text:
+        return ""
+    match = re.search(
+        r"(?i)(COM\d+|tty(?:USB|S|AMA|ACM)\d+)\D*#(\d+)\s*$",
+        text,
+    )
+    if match:
+        return f"{match.group(1).upper()}#{match.group(2)}"
+    match = SERIAL_PORT_RE.search(text)
+    if match:
+        return match.group(1).upper()
+    # No serial port can be inferred: keep only the basename and cursor, never
+    # an absolute path or a Python container representation.
+    short = re.sub(r"^.*[/\\]", "", text)
+    short = re.sub(r"^serial_", "", short)
+    short = re.sub(r"\.log#", "#", short)
+    return short
+
+
+def short_evidence(values: Iterable[Any] | Any) -> str:
+    """Convert serial cursor references into compact ``PORT#cursor`` text."""
+    rendered: list[str] = []
+    for item in _evidence_refs(values):
+        short = _short_evidence_item(item)
+        if short and short not in rendered:
+            rendered.append(short)
+    return ",".join(rendered)
 
 
 @dataclass(frozen=True)
@@ -533,8 +586,8 @@ class TimelineLedger:
 class ToolLogValidator:
     """Validate the stable format produced by :class:`TimelineLedger`."""
 
-    LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})? \[([A-Z]+)(?: \d+/(?:\d+|-))?\] .+$")
-    LEDGER_LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}\s+-\s+(?:INFO|WARN|ERROR|DEBUG)\s+-\s+\[([A-Z]+)\] .*$")
+    LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})? \[([A-Z]+)(?: \d+/(?:\d+|-))?\] (.+)$")
+    LEDGER_LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (?:INFO|WARN|ERROR|DEBUG) - \[([A-Z]+)\] (.*)$")
     MARKER_LINE = re.compile(r"^\s{2}\S+\(\S+\): [A-Za-z][A-Za-z0-9_]*: .*$")
 
     def validate_lines(self, lines) -> list[str]:
@@ -546,30 +599,31 @@ class ToolLogValidator:
             if not line:
                 continue
             match = self.LINE.match(line)
-            if not match:
-                ledger = self.LEDGER_LINE.match(line)
-                if ledger:
-                    tag = ledger.group(1)
-                    if tag not in LOG_TAGS and tag not in LEDGER_TAGS:
-                        errors.append(f"第 {number} 行使用未注册标签 {tag}")
-                    continue
+            ledger = self.LEDGER_LINE.match(line)
+            if match:
+                tag, body = match.group(1), match.group(2)
+                allowed_tags = LOG_TAGS
+            elif ledger:
+                tag, body = ledger.group(1), ledger.group(2)
+                # v4 的逗号毫秒行同样只能使用 result-log-standard.md 的十个标签。
+                allowed_tags = LOG_TAGS
+            else:
                 if self.MARKER_LINE.match(line):
                     errors.append(f"第 {number} 行标记缺少时间戳（必须经 emit_markers 写入）")
                     continue
                 errors.append(f"第 {number} 行时间戳或标签不符合固定格式")
                 continue
-            tag = match.group(1)
-            if tag not in LOG_TAGS:
+            if tag not in allowed_tags:
                 errors.append(f"第 {number} 行使用未注册标签 {tag}")
             if "BROADCAST_ID" in line or "播报ID=" in line:
                 errors.append(f"第 {number} 行泄露内部播报 ID")
             if re.search(r"[A-Za-z]:\\", line):
                 errors.append(f"第 {number} 行出现绝对本地路径")
-            if tag == "CASE" and " START " in line:
+            if tag == "CASE" and " START " in body:
                 if active_case and not result_seen:
                     errors.append(f"第 {number} 行开始新用例前未结束上一用例")
                 active_case, result_seen = True, False
-            elif tag == "RESULT" and "本轮=" in line:
+            elif tag == "RESULT" and "本轮=" in body:
                 if not active_case:
                     errors.append(f"第 {number} 行存在没有 CASE 的本轮结果")
                 if result_seen:
@@ -591,10 +645,11 @@ class ToolLogValidator:
     def validate_run(self, run_dir: Path) -> list[str]:
         """Validate the delivery boundary and human ledger of one finished run.
 
-        支持三种可读布局：
+        支持四种可读布局：
 
-        - v3（新任务）：根目录只有 README/manifest/summary.md/receipt + 六个目录；
-          ``events/``、``reports/``、``logs/``、``artifacts/``、``evidence/``、``milestones/``。
+        - v4（新任务）：固定 ``serial_logs/``、``burn_logs/``、``tool.log``、
+          ``cases.csv``、``results.csv``、``task.json``，可选 ``events/`` 与 ``reports/``。
+        - v3（历史）：根目录只有 README/manifest/summary.md/receipt + 六个目录。
         - v2：根目录 ``events.jsonl`` + ``tool.log`` + ``summary.md/json``（旧任务）。
         - v1：四产物 ``tool.log``/``results.csv``/``cases.csv``/``serial_logs``。
 
@@ -648,9 +703,9 @@ class ToolLogValidator:
             if manifest.is_file():
                 try:
                     payload = json.loads(manifest.read_text(encoding="utf-8"))
-                    task_id = str((payload.get("task") or {}).get("task_id") or "")
                 except (OSError, ValueError):
-                    task_id = ""
+                    payload = {}
+                task_id = str((payload.get("task") or {}).get("task_id") or "")
                 parent = root.parent
                 if parent.name == "result":
                     task_dir_name = parent.parent.name
@@ -658,7 +713,12 @@ class ToolLogValidator:
                     task_dir_name = parent.name
                 else:
                     task_dir_name = root.name
-                if task_id and task_id != task_dir_name:
+                issue_like = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-?\d+$")
+                if (
+                    task_id
+                    and task_id != task_dir_name
+                    and (issue_like.fullmatch(task_dir_name) or issue_like.fullmatch(task_id))
+                ):
                     errors.append(
                         f"task.json task_id={task_id} 与任务目录名 {task_dir_name} 不一致")
         elif layout == result_layout.LAYOUT_V4:

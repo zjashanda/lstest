@@ -15,7 +15,7 @@ description: 面向新设备项目的通用测试验证与压测框架，提供�
 4. 项目适配器持续提交 `RawLogRecord` 给 `ScenarioRuntime.submit_raw_record(...)`；不得自行解析后写 `tool.log`。
 5. 在真机授权后进行短回放/冒烟，再启动正式压测。
    - **正式测试前必须自检**：用 1 轮短跑或 replay 生成 `tool.log`，逐条核对标记值是否与原始行一致（值完整、语义正确、端口正确、不重复、不刷屏、ACTION 不含判定），确认无误才允许正式执行；有问题先改 profile/脚本再复验。清单见 [references/marker-backfill.md](references/marker-backfill.md) 第 0 节。
-6. **每轮任务结束后必须用当轮 `serial_logs/` 回填 profile**：对照 `markers/catalog.json` 通用 code 与当前 `event_rules`，补漏、纠错、去重，并在 `tool.log` 记 `[MARK] 复查 新增=n 失效=n 未认领=n`。流程见 [references/marker-backfill.md](references/marker-backfill.md)。
+6. **每轮任务结束后必须用当轮 `serial_logs/` 回填 profile**：对照 `markers/catalog.json` 通用 code 与当前 `event_rules`，补漏、纠错、去重，并在 `tool.log` 记 `[DEVICE] 复查 新增=n 失效=n 未认领=n`。流程见 [references/marker-backfill.md](references/marker-backfill.md)。
 
 ## 框架边界
 
@@ -24,7 +24,7 @@ description: 面向新设备项目的通用测试验证与压测框架，提供�
 - profile 的 `presentation_capture` 是唯一展示值。`tool.log` 只显示 `KEY: 原始捕获值`，不显示正则、规则 ID、捕获字段名、内部关联 ID 或绝对路径。
 - 播放器原始 marker 必须原样显示。`state_class` 仅供去重、窗口和耗时计算，绝不能改写显示文本。
 - 每个活动 case 中到达的事实都立即按顺序显示，包括播报前与异常后；每轮只有一次 `[RESULT]`。必需而缺失的事实在轮末以空值行补齐。
-- 结果目录：v3（新任务默认）根目录只留 `README.md`、`manifest.json`、`summary.md`、`receipt.json` 与 `events/`、`logs/`、`reports/`、`artifacts/`、`evidence/`、`milestones/`；`events/events.jsonl` 是机器真源，`events/tool.log` 是完整动作审计（TOOL + DEVICE，每事件一行、毫秒）。v1 四产物与 v2 根目录布局仍可读，旧 `cloud_run/` 保留；读取统一走 `scripts/result_layout.py` resolver，迁移用 `lstest.py result migrate`（默认 dry-run）。禁止 `.bin`、`task.log`、`tool_logs` 和临时结果文件。
+- 结果目录：v4（新任务默认）在 `result/<YYYYmmddHHMM>/` 下固定六项 `serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`；`tool.log` 固定 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`，`LEVEL` 原样大写且不得补齐空格，标签只能是 `SYSTEM/CASE/ACTION/COMMAND/DEVICE/ONLINE/PLAYER/ERROR/RESULT/SUMMARY`，设备原始行进 `serial_logs/`，烧录原始输出进 `burn_logs/`。启用结构化事件时允许附加 `events/` 与 `reports/`，其中 `events/events.jsonl` 是机器真源。`task.json` 为 `lstest.task.v1`，产物登记 `path`/`bytes`/`sha256`。v1/v2/v3 仍可读；读取统一走 `scripts/result_layout.py` resolver，迁移用 `lstest.py result migrate`（默认 dry-run）。禁止 `.bin`、`task.log`、`tool_logs` 和临时结果文件。
 - v2 的结论只能由 `events.jsonl` 计算：`tool.log`/`summary.md`/`summary.json` 均为确定性渲染物，禁止手改；`gate_pass=false` 时最终状态禁止 PASS。
 - 项目适配器不得自行拼 JSONL 或写 `tool.log`/`summary.*`；必须通过 `EventLogWriter` 或 `TaskArtifacts(structured_events=True)`；设备行用 `write_device_event()` 提交（未识别行自动记 `DEVICE_UNPARSED`）。
 
@@ -160,6 +160,8 @@ python -u lstest/scripts/lstest.py preflight --profile <project-profile.json> --
 python -u lstest/scripts/lstest.py --help
 python -u lstest/scripts/lstest.py preflight --profile <project-profile.json>
 python -u lstest/scripts/lstest.py preflight --profile <project-profile.json> --device-snapshot <device-role-map.json>
+python -u lstest/scripts/lstest.py ota --profile profiles/venusws63/ota.json [--port control=COMx --port csk=COMx --port hisi=COMx] --env sit --break-mode 5 --rounds 1
+python -u lstest/scripts/lstest.py ota --profile profiles/venusws63/ota.json --port control=COMx --port csk=COMx --port hisi=COMx --env sit --break-mode 5 --rounds 1 --hardware --session-file <session.json> --run-dir <result-dir>
 python -u lstest/scripts/lstest.py tts --text-file utterance.txt --voice 付小春 --output audio/sample.wav
 python -u lstest/scripts/lstest.py audio scan --direction Render --json
 python -u lstest/scripts/lstest.py eventlog build --legacy <旧平铺日志> --out-dir <新结果目录> --meta <任务上下文.json> --markers <设备marker表.json> [--state-extension <状态扩展.json>]
@@ -179,7 +181,8 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/marker-backfill.md](references/marker-backfill.md)
 - [references/scenario-api.md](references/scenario-api.md)
 - [references/result-log-standard.md](references/result-log-standard.md)
-- [references/result-layout-v3.md](references/result-layout-v3.md)
+- [references/result-layout-v4.md](references/result-layout-v4.md)
+- [references/result-layout-v3.md](references/result-layout-v3.md)（历史布局）
 - [references/structured-event-log-v2.md](references/structured-event-log-v2.md)
 - [references/state-catalog.md](references/state-catalog.md)
 - [references/node-integration.md](references/node-integration.md)
@@ -187,4 +190,4 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/project-adaptation-standard.md](references/project-adaptation-standard.md)
 - [references/acceptance.md](references/acceptance.md)
 
-**结果目录语义：一次任务执行 = 一个结果目录。** 目录按 task_id 隔离、由触发方显式指定（`--run-dir`，不要用进程级全局 `LSTEST_RUN_DIR`，同机多任务会串台）。目录稳定靠「进程不退出」而不是固定路径：读串口/解析/状态机/播报全部内部容灾，异常在循环内消化（见 `references/resilience.md`）。只有用户新指令才另起目录；进程真重启必须记 `[TASK] restart pid=<new> reason=<...>`。- **内部容灾是框架核心能力**：读串口、解析行、单元状态机、播报等长驻循环必须 `try/except + finally continue`，单行异常、时间戳越界、串口短暂掉线在循环内消化（分类为 skip / reconnect / 致命），禁止让进程因小问题退出；自愈必须记 `[ANOMALY]` 并在汇总里给 `anomalies/recovered` 计数。见 [references/resilience.md](references/resilience.md)。- **动作层（第三层）**：播报 / 命令 / 上下电 / 复位 / 烧录 / OTA 下发等"做什么"由 profile 或 scenario 声明，经 `emit_action` 记录为 `[ACTION]`，只含动作 + 参数 + 回执码；判定结论进 `[TASK]`，设备事实进 `[MARK]`；并行动作（如每 20s 唤醒）跨轮常驻但每次事件挂当前 `unit_id`。框架不设烧录/断电授权门禁——任务需要就执行，授权由任务侧决定。
+**结果目录语义：一次任务执行 = 一个结果目录。** 目录按 task_id 隔离、由触发方显式指定（`--run-dir`，不要用进程级全局 `LSTEST_RUN_DIR`，同机多任务会串台）。目录稳定靠「进程不退出」而不是固定路径：读串口/解析/状态机/播报全部内部容灾，异常在循环内消化（见 `references/resilience.md`）。只有用户新指令才另起目录；进程真重启必须记 `[SYSTEM] restart pid=<new> reason=<...>`。- **内部容灾是框架核心能力**：读串口、解析行、单元状态机、播报等长驻循环必须 `try/except + finally continue`，单行异常、时间戳越界、串口短暂掉线在循环内消化（分类为 skip / reconnect / 致命），禁止让进程因小问题退出；自愈必须记 `[ERROR]` 并在汇总里给 `anomalies/recovered` 计数。见 [references/resilience.md](references/resilience.md)。- **动作层（第三层）**：播报 / 命令 / 上下电 / 复位 / 烧录 / OTA 下发等"做什么"由 profile 或 scenario 声明，经 `emit_action` 记录为 `[ACTION]`，只含动作 + 参数 + 回执码；判定结论进 `[RESULT]`，设备事实进 `[DEVICE]`；并行动作（如每 20s 唤醒）跨轮常驻但每次事件挂当前 `unit_id`。框架不设烧录/断电授权门禁——任务需要就执行，授权由任务侧决定。

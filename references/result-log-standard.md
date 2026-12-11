@@ -6,12 +6,14 @@
 |---|---|---|---|
 | v1 | `serial_logs/*.log`、`tool.log`、`results.csv`、`cases.csv` | 兼容读取，旧任务仍有效 | 本文 |
 | v2 | 在 v1 证据基础上增加 `events.jsonl`、`raw/`、`tool.log`（完整动作审计）、`summary.md/json` | 旧任务可读 | [structured-event-log-v2.md](structured-event-log-v2.md) |
-| v3 | 在 v2 事件基础上按最终结果目录布局落盘：`events/`、`logs/`、`reports/`、`artifacts/`、`evidence/`、`milestones/`，根目录只留 `README.md`/`manifest.json`/`summary.md`/`receipt.json` | **新任务默认**；旧 v1/v2/`cloud_run` 可读 | [result-layout-v3.md](result-layout-v3.md) |
+| v3 | 在 v2 事件基础上按最终结果目录布局落盘：`events/`、`logs/`、`reports/`、`artifacts/`、`evidence/`、`milestones/`，根目录只留 `README.md`/`manifest.json`/`summary.md`/`receipt.json` | 历史布局；仍可读 | [result-layout-v3.md](result-layout-v3.md) |
+| v4 | `result/<YYYYmmddHHMM>/` 下固定六项：`serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`；结构化事件可选 `events/`、`reports/` | **新任务默认** | [result-layout-v4.md](result-layout-v4.md) |
 
 `ToolLogValidator.validate_run` 与 `eventlog verify` 通过 `scripts/result_layout.py`
-自动识别布局：v3（`events/` 等目录）、v2（根 `events.jsonl`）、v1（四产物）、
+自动识别布局：v4/v4-run、v3（`events/` 等目录）、v2（根 `events.jsonl`）、v1（四产物）、
 早期过渡布局（`machine/`/`execution_logs/`）均可读。旧根 JSON、`serial_logs/`、
-`cloud_run/` 不需要先迁移；新任务只写 v3。布局只改路径，不改 `tool.log` 行格式与判定。
+`cloud_run/` 不需要先迁移；新任务只写 v4。v4 的 `tool.log` 固定为
+`YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`，`task.json` 的产物摘要键为 `sha256`。
 
 v2 补充的硬规则（v1 未覆盖）：
 
@@ -36,19 +38,19 @@ result/<timestamp>_<task>/
   cases.csv
 ```
 
-`serial_logs` 是连续原始证据；`tool.log` 是唯一人读执行账本；`results.csv` 每 case 一行；`cases.csv` 在设备动作前冻结。v2 用 `events.jsonl` 作为机器真源、`tool.log` 作为**完整动作审计**（TOOL + DEVICE 单行毫秒时序），`summary.md/json` 只放结论；`serial_logs`、`results.csv`、`cases.csv` 三者职责不变。v3 把这些产物移到 `events/`、`logs/serial/`、`reports/` 等目录，职责不变、读取走 resolver。
+`serial_logs` 是连续原始证据；`tool.log` 是唯一人读执行账本；`results.csv` 每 case 一行；`cases.csv` 在设备动作前冻结。v2 用 `events.jsonl` 作为机器真源、`tool.log` 作为**完整动作审计**（TOOL + DEVICE 单行毫秒时序），`summary.md/json` 只放结论；`serial_logs`、`results.csv`、`cases.csv` 三者职责不变。v3 把这些产物移到 `events/`、`logs/serial/`、`reports/` 等目录，职责不变、读取走 resolver。v4 回到 `result/<YYYYmmddHHMM>/` 固定六项，并用 `task.json` 登记产物 `sha256`。
 
-所有 `tool.log` 行使用北京时间 `YYYY-MM-DD HH:mm:ss.SSS`，标签只能是 `[SYSTEM]`、`[CASE]`、`[ACTION]`、`[COMMAND]`、`[DEVICE]`、`[ONLINE]`、`[PLAYER]`、`[ERROR]`、`[RESULT]`、`[SUMMARY]`。冒号右侧必须是 profile 正则捕获的原始值。
+所有 `tool.log` 行使用北京时间 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`，`LEVEL` 原样大写且不补齐空格；标签只能是 `[SYSTEM]`、`[CASE]`、`[ACTION]`、`[COMMAND]`、`[DEVICE]`、`[ONLINE]`、`[PLAYER]`、`[ERROR]`、`[RESULT]`、`[SUMMARY]`。冒号右侧必须是 profile 正则捕获的原始值。
 
 ```text
-2026-08-17 10:00:00.000 [CASE 1/2] START 场景=<scenario> 文本=<text> case_id=<case>
-2026-08-17 10:00:00.010 [ACTION] 播放: <text>，文件=<basename>
-2026-08-17 10:00:00.120 [DEVICE] WAKE: <profile-capture>
-2026-08-17 10:00:00.300 [PLAYER] PLAYER: <profile-capture>
-2026-08-17 10:00:01.000 [ONLINE] ONLINE_ASR:
-2026-08-17 10:00:01.010 [ERROR] 异常: <profile-reason>，处理=本轮收尾后继续，证据=<port>#<cursor>
-2026-08-17 10:00:01.100 [RESULT] 本轮=FAIL，原因=<primary-reason>，逻辑事实=<key>=<count>
-2026-08-17 10:00:01.101 [SUMMARY] 本轮异常=<count>，累计异常=<count>
+2026-08-17 10:00:00,000 - INFO - [CASE] 1/2 START 场景=<scenario> 文本=<text> case_id=<case>
+2026-08-17 10:00:00,010 - INFO - [ACTION] 播放: <text>，文件=<basename>
+2026-08-17 10:00:00,120 - INFO - [DEVICE] WAKE: <profile-capture>
+2026-08-17 10:00:00,300 - INFO - [PLAYER] PLAYER: <profile-capture>
+2026-08-17 10:00:01,000 - INFO - [ONLINE] ONLINE_ASR:
+2026-08-17 10:00:01,010 - ERROR - [ERROR] 异常: <profile-reason>，处理=本轮收尾后继续，证据=<port>#<cursor>
+2026-08-17 10:00:01,100 - INFO - [RESULT] 本轮=FAIL，原因=<primary-reason>，逻辑事实=<key>=<count>
+2026-08-17 10:00:01,101 - INFO - [SUMMARY] 本轮异常=<count>，累计异常=<count>
 ```
 
 不得输出正则、rule id、捕获字段名、内部播报/关联 ID、绝对路径或项目自行格式化文本。播放器 raw marker 不得转换成固定单词。异常后仍持续输出随后到达的事实；仅轮末输出一次本轮 `[RESULT]`。

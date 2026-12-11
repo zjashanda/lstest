@@ -15,8 +15,8 @@ def build_task(root: Path, *, task_id: str = "NOAH-999", marker: str = "intent",
     (run / "serial_logs").mkdir(parents=True)
     (run / "burn_logs").mkdir()
     lines = [
-        "2026-11-25 12:00:00,000 - INFO  - [TASK] 任务开始: task=NOAH-999",
-        f"2026-11-25 12:00:01,000 - INFO  - [MARK] csk(COM4): {marker}: hello",
+        "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+        f"2026-11-25 12:00:01,000 - INFO - [DEVICE] csk(COM4): {marker}: hello",
     ]
     if bare:
         lines.append("  csk(COM4): intent: hello")
@@ -130,7 +130,7 @@ class RequirePassTests(unittest.TestCase):
         finish_gate.main(["--task-dir", str(self.task), "--repo-root", str(self.repo), "--write"])
         run = next((self.task / "result").glob("2026*"))
         with (run / "tool.log").open("a", encoding="utf-8") as fh:
-            fh.write("2026-11-25 12:00:09,000 - INFO  - [TASK] tampered\n")
+            fh.write("2026-11-25 12:00:09,000 - INFO - [SYSTEM] tampered\n")
         problems = finish_gate.require_pass(run)
         self.assertTrue(any("被修改" in p for p in problems), problems)
 

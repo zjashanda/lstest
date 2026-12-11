@@ -76,7 +76,9 @@ BLOCKING_GATE_CHECKS = {
 }
 
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$")
-ABS_WIN_RE = re.compile(r"[A-Za-z]:[\\/]")
+# A drive letter is only a Windows absolute path when it is not part of a URL
+# scheme such as ``https://`` (the ``s:/`` substring otherwise false-positives).
+ABS_WIN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")
 ABS_POSIX_RE = re.compile(r"(?<![\w.-])/(?:home|root|Users|tmp|mnt|var)/")
 
 TREND_THRESHOLD_PCT = 10.0
@@ -485,10 +487,10 @@ def parse_legacy_file(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
 class EventLogWriter:
     """v2 事件写入器：框架侧唯一写入口，适配器不得自行拼 JSONL。
 
-    默认按结果布局 v3 落盘：``events/events.jsonl`` 与 ``evidence/raw/``；
-    ``finalize()`` 再生成 ``events/tool.log``、``summary.md``、``reports/summary.json``
-    与根目录 ``README.md``/``manifest.json``。``layout="v2"`` 保持旧根目录布局。
-    写入即 flush+fsync，标准证据（含崩溃中断）不会因为进程退出而丢失。
+    ``TaskArtifacts`` 新任务默认 v4：``tool.log``/``cases.csv``/``results.csv`` 在
+    运行目录根，结构化事件写 ``events/events.jsonl`` 与 ``events/raw/``。
+    直接构造本类时默认 v3 兼容布局：``events/events.jsonl`` 与 ``evidence/raw/``；
+    ``layout="v2"`` 保持旧根目录布局。写入即 flush+fsync，标准证据不会因进程退出丢失。
     """
 
     def __init__(self, run_dir: Path, task_id: str, *, raw_min_bytes: int = 0,
@@ -632,7 +634,9 @@ def import_legacy_log(
     extension: "state_catalog.StateExtension | None" = None,
     layout: str = result_layout.LAYOUT_V3,
 ) -> dict[str, Any]:
-    """旧平铺块日志 → v2 事件 + v3 结果目录；不改动源文件，不联网。
+    """旧平铺块日志 → v2 事件 + v2/v3 兼容结果目录；不改动源文件，不联网。
+
+    新任务由 ``TaskArtifacts`` 写 v4；本函数只服务旧日志迁移。
 
     ``markers`` 是项目提供的设备 marker 表（见 ``references/structured-event-log-v2.md``）；
     提供后会把 raw 中的设备状态派生成独立 DEVICE 事件，与 TOOL 事件同一毫秒时序。
@@ -1155,6 +1159,10 @@ def _environment(records: Sequence[EventRecord], meta: Mapping[str, Any]) -> dic
     if _pick(details, ("task_dir", "result_dir")):
         parameters["task_dir"] = sanitize_path(_pick(details, ("task_dir",)))
         parameters["result_dir"] = sanitize_path(_pick(details, ("result_dir",)))
+    meta_parameters = meta.get("parameters") if isinstance(meta.get("parameters"), Mapping) else {}
+    for key in ("task_dir", "result_dir"):
+        if key not in parameters and not _skip(meta_parameters.get(key)):
+            parameters[key] = sanitize_path(meta_parameters.get(key))
     return {
         "environment": environment,
         "tooling": tooling,
@@ -1248,6 +1256,10 @@ def summarize(records: Sequence[EventRecord], meta: Mapping[str, Any] | None = N
     outcome, outcome_basis = _test_outcome(rounds, target, end)
     delivery, delivery_failed = _delivery(gate, outcome)
     final = _final_status(outcome, delivery)
+    if gate and (gate.get("checks") or {}).get("no_sticky_fatal") is False:
+        # 工具级 sticky fatal 不是普通交付缺失，必须落 FAIL；否则会出现
+        # results.csv 全 PASS 但工具异常被 NEEDS_REVIEW 掩盖的情况。
+        final = "FAIL"
 
     passes = sum(1 for item in rounds if item["status"] == "PASS")
     fails = sum(1 for item in rounds if item["status"] in (STATUS_FAILURE - {"BLOCKED", "TIMEOUT"}))
@@ -1328,7 +1340,7 @@ def summarize(records: Sequence[EventRecord], meta: Mapping[str, Any] | None = N
         "purpose": meta.get("purpose"),
         "scope": meta.get("scope"),
         "mode": _pick(start.expected if start else None, ("mode",)) or _pick(meta, ("mode",)),
-        "events_path": "events.jsonl",
+        "events_path": meta.get("events_path") or "events.jsonl",
         "events_count": len(records),
         "events_sha256": meta.get("events_sha256"),
         "source_log": meta.get("import") if isinstance(meta.get("import"), Mapping) else None,
@@ -2506,7 +2518,7 @@ def render_summary_md(summary: Mapping[str, Any]) -> str:
         )
     lines.append("")
     lines.append(
-        f"事件机器真源：`events/events.jsonl`（v3）或 `events.jsonl`（v2），"
+        f"事件机器真源：`events/events.jsonl`（v4/v3）或 `events.jsonl`（v2），"
         f"{meta.get('events_count')} 条，schema `{EVENT_SCHEMA}`。"
     )
     lines.append("")
@@ -2552,6 +2564,10 @@ def write_bundle(records: Sequence[EventRecord], out_dir: Path, *,
     context = dict(meta or {})
     if events.is_file():
         context.setdefault("events_sha256", sha256_file(events))
+        try:
+            context.setdefault("events_path", events.relative_to(out_dir).as_posix())
+        except ValueError:
+            context.setdefault("events_path", events.name)
     summary = summarize(records, meta=context, extension=extension)
     payload = public_summary(summary)
     summary_target = result_layout.path(out_dir, "summary_json", layout)
@@ -2562,13 +2578,9 @@ def write_bundle(records: Sequence[EventRecord], out_dir: Path, *,
     summary_md = result_layout.path(out_dir, "summary_md", layout)
     summary_md.parent.mkdir(parents=True, exist_ok=True)
     summary_md.write_text(render_summary_md(summary), encoding="utf-8")
-    if layout in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
-        # v4 的 tool.log 是运行流水账，由 core 渲染；事件派生的审计副本另存，禁止覆盖
-        tool_target = result_layout.path(out_dir, "summary_json", layout).parent / "events-tool.log"
-        tool_target.parent.mkdir(parents=True, exist_ok=True)
-        if not tool_target.exists():
-            tool_target.write_text(render_tool_log(summary, records), encoding="utf-8")
-    else:
+    if layout not in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
+        # v4 的 tool.log 是运行流水账，由 core 渲染；events.jsonl 和
+        # reports/summary.json 已保存机器事实与结论，不再额外生成审计副本。
         tool_target = result_layout.path(out_dir, "tool_log", layout)
         tool_target.parent.mkdir(parents=True, exist_ok=True)
         tool_target.write_text(render_tool_log(summary, records), encoding="utf-8")
@@ -2675,6 +2687,9 @@ def verify_bundle(run_dir: Path, *, check_files: bool = False,
         "environment": stored.get("environment") or {},
         "tool": (stored.get("tooling") or {}).get("tool"),
         "profile_id": (stored.get("tooling") or {}).get("profile_id"),
+        "profile_version": (stored.get("tooling") or {}).get("profile_version"),
+        "contract": (stored.get("tooling") or {}).get("contract"),
+        "parameters": stored.get("parameters") or {},
     }, extension=extension)
     expected = public_summary(regenerated)
     for key in sorted(set(expected) | set(stored)):
@@ -2776,11 +2791,15 @@ def schema_document() -> dict[str, Any]:
         "artifact_gate_checks": sorted(ARTIFACT_GATE_CHECKS),
         "blocking_gate_checks": sorted(BLOCKING_GATE_CHECKS),
         "raw_externalization": (
-            "所有 raw 写入 evidence/raw/e<seq>_<EVENT>.json（v3）或 raw/（v2），"
+            "raw 写入 events/raw/e<seq>_<EVENT>.json（v4）或 evidence/raw/（v3）/ raw/（v2），"
             "events 只保留 path/sha256/bytes/lines"
         ),
-        "tool_log_rule": "tool.log 每个事件恰好一行，按 host 毫秒排序，含做法/状态/判断/证据，禁止续行与摘要",
-        "tool_log_line": "<YYYY-MM-DD HH:MM:SS.mmm> [<范围>][<动作>][<阶段>]([<结果>]) <描述> | k=v | evidence=<路径#行号>",
+        "tool_log_rule": (
+            "v4 tool.log 每个事件恰好一行：YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG] 正文；"
+            "标签只用 SYSTEM/CASE/ACTION/COMMAND/DEVICE/ONLINE/PLAYER/ERROR/RESULT/SUMMARY"
+        ),
+        "tool_log_line": "YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG] 正文 [k=v ...]",
+        "legacy_tool_log_line": "<YYYY-MM-DD HH:MM:SS.mmm> [<范围>][<动作>][<阶段>]([<结果>]) <描述> | k=v | evidence=<路径#行号>",
         "device_rule": "DEVICE 事件与 TOOL 事件同一毫秒时序；连续重复状态合并并记 repeat_count/last_hit",
         "layout": result_layout.layout_document(),
         "state_catalog": state_catalog.schema_document(),

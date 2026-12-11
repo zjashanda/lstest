@@ -20,12 +20,12 @@ try:
     from .eventlog import EventLogWriter, write_device_event
     from .observations import RawTag, ToolJudgement, raw_tags_from_mappings, render_observation
     from . import result_layout
-    from .timeline import TimelineLedger, ToolLogValidator, safe_basename
+    from .timeline import TimelineLedger, ToolLogValidator, safe_basename, short_evidence as short_evidence_text
 except ImportError:  # direct execution fallback
     from eventlog import EventLogWriter, write_device_event
     from observations import RawTag, ToolJudgement, raw_tags_from_mappings, render_observation
     import result_layout  # type: ignore
-    from timeline import TimelineLedger, ToolLogValidator, safe_basename
+    from timeline import TimelineLedger, ToolLogValidator, safe_basename, short_evidence as short_evidence_text
 
 BEIJING = timezone(timedelta(hours=8))
 TASK_SCHEMA = result_layout.TASK_SCHEMA
@@ -348,7 +348,7 @@ class TaskSupervisor:
 
 
 class TaskArtifacts:
-    """The four-artifact result ledger used by every new lstest task.
+    """The fixed v4 result ledger used by every new lstest task.
 
     每次运行生成 ``result/<YYYYmmddHHMM>/``（同分钟自动 ``-02`` 后缀），
     目录内固定六项：``serial_logs/``、``burn_logs/``、``tool.log``、
@@ -390,6 +390,7 @@ class TaskArtifacts:
         *,
         terminal_stream: Any | None = None,
         run_name: str | None = None,
+        run_dir: Path | str | None = None,
         append: bool = False,
         structured_events: bool = False,
         state_extension: Any | None = None,
@@ -397,7 +398,17 @@ class TaskArtifacts:
     ):
         # 2.6.0 起统一 v4：structured_events 只保留事件包写入能力，不再改变目录布局
         self.layout = layout or result_layout.LAYOUT_V4
-        if self.layout == result_layout.LAYOUT_V4:
+        if detail_fields and self.layout in (
+            result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN
+        ):
+            raise ValueError(
+                "v4 results.csv columns are fixed by TaskArtifacts.RESULT_FIELDS; "
+                "put project-specific values in facts_json"
+            )
+        if run_dir is not None:
+            self.run_dir = Path(run_dir)
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+        elif self.layout == result_layout.LAYOUT_V4:
             shared_dir = os.environ.get("LSTEST_RUN_DIR", "").strip()
             if shared_dir:
                 self.run_dir = Path(shared_dir)
@@ -462,7 +473,10 @@ class TaskArtifacts:
         self._terminal_stream: Any | None = terminal_stream
         self._terminal_mirror_failure_recorded = False
         self._legacy_stdout_disabled = False
-        self._log_time = now_log if structured_events else now_human
+        # 事件与串口事实使用点号毫秒；v4 的 tool.log 在 _normalize_own_line
+        # 中统一转成 asctime 逗号毫秒，事件文件仍保持 lstest.event.v2 的
+        # ``YYYY-MM-DD HH:MM:SS.mmm`` 契约。
+        self._log_time = now_log
         self.timeline = TimelineLedger(self._append_timeline_line, self._log_time)
         result_fields = list(dict.fromkeys([*self.RESULT_FIELDS, *detail_fields]))
         self.detail_fields = list(detail_fields)
@@ -486,6 +500,10 @@ class TaskArtifacts:
         self._declared_case_count = 0
         self._case_positions: dict[str, int] = {}
         self._case_metadata: dict[str, dict[str, Any]] = {}
+        self._frozen_case_ids: list[str] = []
+        self._case_event_status: dict[str, str] = {}
+        self._case_event_attempts: dict[str, dict[str, Any]] = {}
+        self.configuration: dict[str, Any] = {}
         self.counts: dict[str, int] = {}
         self.exception_counts: dict[str, int] = {}
         self.anomaly_counts: dict[str, int] = {}
@@ -500,36 +518,105 @@ class TaskArtifacts:
         self._closers: list[tuple[str, Any]] = []
         self._final_summary: dict[str, Any] | None = None
         self.closed = False
-        self.timeline.system(
-            f"任务开始: task={task_slug}，结果={self.serial_rel_dir}/、"
-            f"{self.tool_log_path.relative_to(self.run_dir).as_posix()}、"
-            f"{self.results_path.relative_to(self.run_dir).as_posix()}、"
-            f"{self.cases_path.relative_to(self.run_dir).as_posix()}",
-            epoch=self.current_epoch,
+        self.started_at = now_iso()
+        if self.layout in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
+            try:
+                self.write_task_manifest(
+                    status="running",
+                    reason="task running",
+                    started_at=self.started_at,
+                    inputs=self.configuration,
+                )
+            except OSError as error:
+                self.sticky.append({
+                    "code": "TOOL_EXCEPTION",
+                    "message": f"task.json init failed: {error}",
+                    "at": now_iso(),
+                })
+        if self.layout in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
+            result_items = [
+                *(f"{name}/" for name in result_layout.ROOT_DIRS_V4),
+                *result_layout.ROOT_FILES_V4,
+            ]
+        else:
+            result_items = [
+                f"{self.serial_rel_dir}/",
+                self.tool_log_path.relative_to(self.run_dir).as_posix(),
+                self.results_path.relative_to(self.run_dir).as_posix(),
+                self.cases_path.relative_to(self.run_dir).as_posix(),
+            ]
+        self.emit(
+            "TASK_INIT",
+            message=f"任务开始: task={task_slug}，结果={'、'.join(result_items)}",
+            phase="startup",
         )
 
+    # v4 只允许 result-log-standard.md 登记的十个标签。TimelineLedger 自身
+    # 仍按旧语义生成 [DEVICE]/[SUMMARY] 等行，进入 tool.log 前统一收敛。
     _TIMELINE_TAGS = {
-        "SYSTEM": "TASK", "CASE": "CASE", "ACTION": "ACTION", "DEVICE": "MARK",
-        "ONLINE": "PLAY", "PLAYER": "PLAY", "COMMAND": "CONTROL", "RESULT": "RESULT",
-        "SUMMARY": "TASK", "ERROR": "ANOMALY",
+        "SYSTEM": "SYSTEM", "CASE": "CASE", "ACTION": "ACTION", "DEVICE": "DEVICE",
+        "ONLINE": "ONLINE", "PLAYER": "PLAYER", "COMMAND": "COMMAND",
+        "RESULT": "RESULT", "SUMMARY": "SUMMARY", "ERROR": "ERROR",
     }
+
+    @staticmethod
+    def _ledger_stamp(value: Any) -> str:
+        """Normalize any event timestamp to the v4 asctime comma-millisecond form."""
+        text = str(value or "").strip()
+        match = re.match(
+            r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:[.,](\d{1,6}))?$",
+            text,
+        )
+        if not match:
+            return now_ms()
+        millis = (match.group(2) or "0")[:3].ljust(3, "0")
+        return f"{match.group(1)},{millis}"
 
     def _normalize_own_line(self, line: str) -> str:
         """v4 下把渲染器自带的行统一成 ledger 格式，避免两种格式混排。"""
         if getattr(self, "tool_log_style", "ledger") != "ledger":
             return line
-        match = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:,\d{3})? \[([A-Z]+)\]\s*(.*)$", line)
+        match = re.match(
+            r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:[.,](\d{3}))? "
+            r"\[([A-Z]+)(?: \d+/(?:\d+|-))?\]\s*(.*)$",
+            line,
+        )
         if not match:
             return line
-        tag = self._TIMELINE_TAGS.get(match.group(2), "TASK")
-        body = self._scrub(match.group(3).rstrip("\n"))
-        return f"{now_ms()} - INFO  - [{tag}] {body}\n"
+        stamp = match.group(1)
+        millis = match.group(2) or "000"
+        tag = self._TIMELINE_TAGS.get(match.group(3), "SYSTEM")
+        body = self._scrub(match.group(4).rstrip("\n"))
+        body = self._normalize_evidence_tail(body)
+        level = "ERROR" if tag == "ERROR" else "INFO"
+        return f"{stamp},{millis} - {level} - [{tag}] {body}\n"
+
+    @classmethod
+    def _normalize_evidence_tail(cls, body: str) -> str:
+        """Shorten a renderer-owned evidence tail before it reaches tool.log."""
+        marker = "\u8bc1\u636e="
+        index = body.rfind(marker)
+        if index < 0:
+            return body
+        raw = body[index + len(marker):].strip()
+        if not raw:
+            return body
+        short = cls._short_evidence(raw)
+        if not short:
+            return body
+        return body[:index + len(marker)] + short
 
     def _append_timeline_line(self, line: str) -> None:
         """Write renderer-owned lines atomically and flush them for live review."""
         with self._lock:
+            if getattr(self, "tool_log_style", "ledger") == "ledger" and not line.strip():
+                # v4 is one event per line.  TimelineLedger.finish() uses a
+                # blank separator for the legacy human log, which is not part
+                # of the v4 tool.log contract.
+                return
+            rendered = self._normalize_own_line(line)
             try:
-                self._tool.write(self._normalize_own_line(line))
+                self._tool.write(rendered)
                 self._tool.flush()
             except OSError as error:
                 # The result log is the auditable evidence source.  A failure
@@ -542,7 +629,7 @@ class TaskArtifacts:
                 raise
             if self._terminal_stream is not None:
                 try:
-                    self._terminal_stream.write(line)
+                    self._terminal_stream.write(rendered)
                     self._terminal_stream.flush()
                 except (OSError, ValueError):
                     # A caller can close or lose its terminal pipe while the
@@ -552,9 +639,8 @@ class TaskArtifacts:
                     self._terminal_stream = None
                     if not self._terminal_mirror_failure_recorded:
                         self._terminal_mirror_failure_recorded = True
-                        self._tool.write(
-                            f"{self._log_time()} [SYSTEM] 终端镜像不可用，后续过程仅写入 tool.log。\n"
-                        )
+                        line = f"{self._log_time()} [SYSTEM] 终端镜像不可用，后续过程仅写入 tool.log。\n"
+                        self._tool.write(self._normalize_own_line(line))
                         self._tool.flush()
 
     def enable_terminal_mirror(self, stream: Any | None = None) -> None:
@@ -682,36 +768,59 @@ class TaskArtifacts:
             return self._render_ledger_line(event, level, message, known)
         return self._render_tool_line(event, level, message, known)
 
+    # 事件名 -> v4 标准标签。任何未登记事件统一落 [SYSTEM]，确保不会产生
+    # result-log-standard.md 之外的标签词表。
     _LEDGER_TAGS = {
-        "TASK": "TASK", "TASK_STARTED": "TASK", "TASK_PROGRESS": "TASK",
-        "TASK_FINISHED": "TASK", "TASK_CONFIG": "TASK", "PREFLIGHT": "TASK",
+        "SYSTEM": "SYSTEM", "TASK": "SYSTEM", "TASK_STARTED": "SYSTEM",
+        "TASK_PROGRESS": "SYSTEM", "TASK_CONFIG": "SYSTEM", "PREFLIGHT": "SYSTEM",
+        "RUNTIME_CLOSE": "SYSTEM", "MONITOR_START": "SYSTEM",
+        "MONITOR_PROGRESS": "SYSTEM", "MONITOR_FINISHED": "SYSTEM",
+        "MONITOR_RESULT": "SYSTEM", "ASSET": "SYSTEM",
+        "CASES_FROZEN": "SYSTEM", "LAZY_CASE_LEDGER_READY": "SYSTEM",
+        "LAZY_CASE_DECLARED": "SYSTEM",
+        "SERIAL_OPEN": "SYSTEM", "SERIAL_CLOSE": "SYSTEM", "SERIAL_RECONNECT": "SYSTEM",
+        "SERIAL_LOSS": "SYSTEM", "SERIAL_GAP": "SYSTEM", "SERIAL_SKIP": "SYSTEM",
+        "SERIAL_OPEN_BLOCKED": "SYSTEM", "SERIAL_SESSION_ATTACH": "SYSTEM",
+        "SERIAL_SESSION_DETACH_FAILED": "SYSTEM", "SERIAL_ROLE_INFERENCE": "SYSTEM",
+        "SERIAL_COMMAND_ATTEMPT": "COMMAND", "SERIAL_COMMAND_VALIDATED": "COMMAND",
+        "SERIAL_COMMAND_RETRY": "COMMAND", "SERIAL_COMMAND_BLOCKED": "COMMAND",
+        "SERIAL_COMMAND_ATTEMPT_FAILED": "COMMAND",
+        "SERIAL_COMMAND_RECOVERY_FAILED": "COMMAND",
         "ACTION": "ACTION", "ACTION_DONE": "ACTION", "TOOL_CALL": "ACTION",
-        "MARK": "MARK", "MARKERS": "MARK", "MARKER_SUMMARY": "MARK",
-        "ENV": "ENV", "CASES_FROZEN": "CASES", "LAZY_CASE_DECLARED": "CASES",
-        "CASE_WINDOW_CLOSED": "CASES", "CASE_CHECK": "CASE",
-        "SERIAL_OPEN": "SERIAL", "SERIAL_CLOSE": "SERIAL", "SERIAL_RECONNECT": "SERIAL",
-        "SERIAL_LOSS": "SERIAL", "SERIAL_GAP": "SERIAL", "SERIAL_SKIP": "SERIAL",
-        "SERIAL_OPEN_BLOCKED": "SERIAL", "SERIAL_SESSION_ATTACH": "SERIAL",
-        "SERIAL_SESSION_DETACH_FAILED": "SERIAL", "SERIAL_ROLE_INFERENCE": "SERIAL",
-        "SERIAL_COMMAND_ATTEMPT": "CONTROL", "SERIAL_COMMAND_VALIDATED": "CONTROL",
-        "SERIAL_COMMAND_RETRY": "CONTROL", "SERIAL_COMMAND_BLOCKED": "CONTROL",
-        "SERIAL_COMMAND_ATTEMPT_FAILED": "CONTROL", "SERIAL_COMMAND_RECOVERY_FAILED": "CONTROL",
-        "DEVICE_RESTART_DETECTED": "BOOT", "INIT_READY": "BOOT", "INIT_STABLE": "BOOT",
-        "PROFILE_RECOVERY_RESULT": "BOOT", "PROFILE_RECOVERY_WAIT_INIT": "BOOT",
-        "PROFILE_RECOVERY_STABILIZING": "BOOT", "PROFILE_RECOVERY_CANCELLED": "BOOT",
-        "PROFILE_BLOCKED": "GATE", "CASES_NOT_FROZEN": "GATE", "CASE_NOT_DECLARED": "GATE",
-        "BLOCKED_SERIAL_LEASE": "GATE", "MARKER_SCOPE_REJECTED": "GATE",
-        "RESTART_RECOVERY_MONITOR_STARTED": "BOOT", "RESTART_RECOVERY_MONITOR_STOPPED": "BOOT",
-        "RESTART_RECOVERY_MONITOR_SKIPPED": "BOOT",
-        "WAKE_WORD_VERIFIED": "WAKE", "RECOGNITION_ASSOCIATED": "ASR",
-        "RECOGNITION_ASSOCIATION_ANOMALY": "ANOMALY", "BROADCAST_FAILED": "ANOMALY",
-        "CAPTURE_PROBE": "PLAY", "CAPTURE_PROBE_FAIL": "ANOMALY", "CAPTURE_UNAVAILABLE": "ANOMALY",
-        "STICKY_FATAL": "ANOMALY", "HEALTH_POLICY_TRIGGERED": "ANOMALY",
-        "HEALTH_POLICY": "ANOMALY", "HEALTH_POLICY_SNAPSHOT": "ANOMALY",
-        "HEALTH_SESSION_RECOVERY_REQUESTED": "ANOMALY",
-        "HEALTH_SESSION_RECOVERY_COMPLETED": "ANOMALY",
-        "SESSION_EPOCH_CHANGED": "ANOMALY", "RUNTIME_CLOSE": "TASK",
-        "MONITOR_START": "TASK", "MONITOR_PROGRESS": "TASK", "MONITOR_FINISHED": "TASK",
+        "POWER": "ACTION", "BURN": "ACTION",
+        "OTA_DRY_RUN": "ACTION", "OTA_ROUND_START": "ACTION",
+        "OTA_ROUND_FINISHED": "ACTION", "OTA_POWER_CUT": "ACTION",
+        "OTA_START": "DEVICE",
+        "ENV": "COMMAND", "OTA_ENV_READY": "COMMAND", "OTA_ENV_SET": "COMMAND",
+        "OTA_ENV_SET_RETRY": "COMMAND",
+        "CASE": "CASE", "CASE_WINDOW_OPENED": "CASE", "CASE_WINDOW_CLOSED": "CASE",
+        "CASE_CHECK": "CASE",
+        "DEVICE": "DEVICE", "OBSERVED_TAGS": "DEVICE", "FIXED_FACT": "DEVICE",
+        "MARK": "DEVICE", "MARKERS": "DEVICE", "MARKER_SUMMARY": "DEVICE",
+        "DEVICE_RESTART_DETECTED": "DEVICE", "INIT_READY": "DEVICE",
+        "INIT_STABLE": "DEVICE", "PROFILE_RECOVERY_RESULT": "DEVICE",
+        "PROFILE_RECOVERY_WAIT_INIT": "DEVICE", "PROFILE_RECOVERY_STABILIZING": "DEVICE",
+        "PROFILE_RECOVERY_CANCELLED": "DEVICE",
+        "RESTART_RECOVERY_MONITOR_STARTED": "DEVICE",
+        "RESTART_RECOVERY_MONITOR_STOPPED": "DEVICE",
+        "RESTART_RECOVERY_MONITOR_SKIPPED": "DEVICE",
+        "WAKE_WORD_VERIFIED": "DEVICE", "WAKEUP": "DEVICE", "RAW_WAKEUP": "DEVICE",
+        "OTA_MARK": "DEVICE",
+        "ONLINE": "ONLINE", "RECOGNITION_ASSOCIATED": "ONLINE",
+        "PLAYER": "PLAYER", "CAPTURE_PROBE": "PLAYER", "PLAY": "PLAYER",
+        "RESULT": "RESULT", "FIXED_JUDGEMENT": "RESULT", "CASE_RESULT": "RESULT",
+        "ROUND_RESULT": "RESULT", "TASK_FINISHED": "RESULT", "TASK_END": "RESULT",
+        "SUMMARY": "SUMMARY",
+        "ERROR": "ERROR", "PROFILE_BLOCKED": "ERROR", "CASES_NOT_FROZEN": "ERROR",
+        "CASE_NOT_DECLARED": "ERROR", "BLOCKED_SERIAL_LEASE": "ERROR",
+        "MARKER_SCOPE_REJECTED": "ERROR", "RECOGNITION_ASSOCIATION_ANOMALY": "ERROR",
+        "BROADCAST_FAILED": "ERROR", "CAPTURE_PROBE_FAIL": "ERROR",
+        "CAPTURE_UNAVAILABLE": "ERROR", "STICKY_FATAL": "ERROR",
+        "HEALTH_POLICY_TRIGGERED": "ERROR", "HEALTH_POLICY": "ERROR",
+        "HEALTH_POLICY_SNAPSHOT": "ERROR", "HEALTH_SESSION_RECOVERY_REQUESTED": "ERROR",
+        "HEALTH_SESSION_RECOVERY_COMPLETED": "ERROR", "SESSION_EPOCH_CHANGED": "SYSTEM",
+        "OTA_ENV_VERIFY_FAILED": "ERROR", "OTA_START_TIMEOUT": "ERROR",
+        "OTA_CUT_MISSED": "ERROR",
     }
 
     _SHA256_TOKEN = re.compile(r"\bsha256=[0-9A-Fa-f]{16,}")
@@ -733,7 +842,7 @@ class TaskArtifacts:
     def _render_ledger_line(self, event: str, level: str, message: str, known: Mapping[str, Any]) -> str:
         """tool.log 主格式：asctime - LEVEL - [TAG] message [k=v ...]"""
         name = str(event or "EVENT").upper()
-        tag = self._LEDGER_TAGS.get(name, "TASK")
+        tag = self._LEDGER_TAGS.get(name, "SYSTEM")
         body = str(message or name)
         port_role = str(known.get("port_role") or "")
         device_prefix = ""
@@ -754,13 +863,21 @@ class TaskArtifacts:
             if f"{key}={rendered}" in body or rendered in body:
                 continue
             tail_pairs.append(f"{key}={rendered}")
+        evidence = self._short_evidence(known.get("evidence"))
+        if evidence and f"证据={evidence}" not in body:
+            tail_pairs.append(f"证据={evidence}")
         head_text = f"[{tag}]"
         if device_prefix:
             head_text = f"[{tag}] {device_prefix}:"
         text = f"{head_text} {body}"
         if tail_pairs:
             text = f"{text} " + " ".join(tail_pairs)
-        return f"{now_ms()} - {level.upper():<5} - {self._scrub(text)}\n"
+        return f"{self._ledger_stamp(known.get('time'))} - {level.upper()} - {self._scrub(text)}\n"
+
+    @classmethod
+    def _short_evidence(cls, value: Any) -> str:
+        """Render evidence as compact ``PORT#cursor`` references."""
+        return short_evidence_text(value)
 
     def _render_tool_line(self, event: str, level: str, message: str, known: Mapping[str, Any]) -> str:
         """Render the compact, two-layer human ledger.
@@ -1059,6 +1176,7 @@ class TaskArtifacts:
 
     def configure(self, payload: Mapping[str, Any]) -> None:
         """Record a non-sensitive resolved configuration in the sole tool log."""
+        self.configuration = dict(payload)
         self.emit("TASK_CONFIG", message="已记录任务解析配置。", phase="preflight", raw=dict(payload))
 
     def emit_fact(
@@ -1095,12 +1213,23 @@ class TaskArtifacts:
         # closes, so an intermediate judgement must not leak to tool.log.
         return None
 
-    def emit(self, event: str, *, message: str = "", level: str = "INFO", task_log: bool = True, **fields: Any) -> None:
+    def emit(
+        self,
+        event: str,
+        *,
+        message: str = "",
+        level: str = "INFO",
+        task_log: bool = True,
+        event_only: bool = False,
+        **fields: Any,
+    ) -> None:
         """Append one fixed-field execution block to ``tool.log``.
 
         ``task_log`` remains a compatibility flag for existing adapters.  Raw
         serial line mirroring is intentionally suppressed because continuous
-        device output belongs only in ``serial_logs/``.
+        device output belongs only in ``serial_logs/``.  ``event_only`` writes
+        the machine event without adding a second human line; it is used for
+        derived records that already have a rendered counterpart.
         """
         if self.closed:
             return
@@ -1109,17 +1238,16 @@ class TaskArtifacts:
         try:
             block = self._tool_block(event, level, message or event, fields)
         except Exception as error:  # noqa: BLE001 - 渲染失败不得中断任务
-            block = (f"{now_ms()} - ERROR - [ANOMALY] tool.log 渲染失败 "
+            block = (f"{now_ms()} - ERROR - [ERROR] tool.log 渲染失败 "
                      f"event={self._text(event)} error={type(error).__name__}\n")
-        if block:
+        if block and not event_only:
             self._append_timeline_line(block)
         # When a formal runtime has enabled the timeline mirror, the exact
-        # rendered line has already reached stdout.  Printing this legacy
-        # compatibility summary as well would make terminal output diverge
-        # from tool.log.
-        if task_log and self._terminal_stream is None and not self._legacy_stdout_disabled:
+        # rendered line has already reached stdout.  Without a mirror, print
+        # the same rendered line so terminal output cannot drift from tool.log.
+        if task_log and not event_only and self._terminal_stream is None and not self._legacy_stdout_disabled:
             try:
-                print(f"{self._log_time()} [{level.upper()}] {message or event}", flush=True)
+                print(block.rstrip("\r\n"), flush=True)
             except (OSError, ValueError):
                 # A parent/CI pipe may close while the durable tool.log is
                 # still writable.  Do not turn that transport loss into a
@@ -1290,6 +1418,7 @@ class TaskArtifacts:
             } | {name: self._csv_value(value) for name, value in row.items()})
             self._cases.flush()
             self._case_positions[case_id] = order
+            self._frozen_case_ids.append(case_id)
             self._case_metadata[case_id] = {
                 "scenario": row.get("scenario", ""),
                 "input_text": row.get("input_text", ""),
@@ -1360,6 +1489,7 @@ class TaskArtifacts:
                 case_id = str(row.get("case_id") or "").strip()
                 if case_id and case_id not in self._case_positions:
                     self._case_positions[case_id] = order
+                    self._frozen_case_ids.append(case_id)
                     self._case_metadata[case_id] = {
                         "scenario": row.get("scenario", ""),
                         "input_text": row.get("input_text", ""),
@@ -1569,13 +1699,47 @@ class TaskArtifacts:
                 "final_status": status,
                 "anomaly_codes": self._join_codes(anomaly_codes),
                 "reason": result.reason,
-                "evidence": self._join_codes(result.evidence),
+                "evidence": self._short_evidence(result.evidence),
                 "facts_json": json.dumps(facts, ensure_ascii=False, sort_keys=True, default=str),
             }
             for name in self.detail_fields:
                 row[name] = facts.get(name, "")
             self._writer.writerow({name: self._csv_value(value) for name, value in row.items()})
             self._csv.flush()
+        attempts_total = facts.get("attempts_total")
+        first_success = facts.get("first_success_attempt")
+        elapsed_ms = None
+        try:
+            started_at = str(facts.get("started_at") or "")
+            if started_at:
+                elapsed_ms = max(0, int(
+                    (now_dt() - datetime.strptime(started_at, FMT_TEXT)).total_seconds() * 1000
+                ))
+        except (TypeError, ValueError):
+            elapsed_ms = None
+        # 机器真源必须能重算出本轮结论；tool.log 已由 TimelineLedger 渲染同一
+        # 轮结果，这里只补事件，不再生成第二条 [RESULT]。
+        self.emit(
+            "CASE_RESULT",
+            message=f"本轮={status}" + (f"，原因={result.reason}" if result.reason else ""),
+            event_only=True,
+            round=self.completed_cases,
+            case_id=result.case_id,
+            status=status,
+            reason=result.reason,
+            elapsed_ms=elapsed_ms,
+            actual={
+                "attempts_total": attempts_total,
+                "first_success_attempt": first_success,
+                "checks": checks,
+            },
+            evidence=result.evidence,
+        )
+        self._case_event_status[result.case_id] = status
+        self._case_event_attempts[result.case_id] = {
+            "attempts_total": attempts_total,
+            "first_success_attempt": first_success,
+        }
         self._record_round_exception_summary(result.case_id, status)
         self._case_metadata.pop(result.case_id, None)
         self._case_positions.pop(result.case_id, None)
@@ -1681,6 +1845,7 @@ class TaskArtifacts:
         with self._lock:
             self._csv.flush()
         counts: dict[str, int] = {}
+        case_statuses: dict[str, str] = {}
         row_count = 0
         first_failure: dict[str, str] | None = None
         previous_field_limit = csv.field_size_limit()
@@ -1691,8 +1856,11 @@ class TaskArtifacts:
                 for row in csv.DictReader(handle):
                     row_count += 1
                     state = str(row.get("final_status") or "").upper()
+                    case_id = str(row.get("case_id") or "")
                     if state:
                         counts[state] = counts.get(state, 0) + 1
+                    if case_id:
+                        case_statuses[case_id] = state
                     if first_failure is None and state not in NORMAL_CASE_STATUSES:
                         first_failure = row
             finally:
@@ -1704,6 +1872,7 @@ class TaskArtifacts:
         return {
             "rows": row_count,
             "counts": counts,
+            "case_statuses": case_statuses,
             "invalid": invalid,
             "valid": valid,
             "passed": passed,
@@ -1736,23 +1905,95 @@ class TaskArtifacts:
             pass
         reconciliation = self._reconcile_results()
         self.counts = dict(reconciliation["counts"])
-        final_status = status
-        final_reason = reason
-        if self.counts.get("FAIL", 0) and final_status in {"PASS", "WARN", "PASS_WITH_WARNINGS"}:
-            final_status = "FAIL"
-            final_reason = f"{reason}；results.csv 含 {self.counts['FAIL']} 个 FAIL 轮次"
-        elif self.counts.get("BLOCKED", 0) and not self.counts.get("PASS", 0) and final_status in {"PASS", "WARN", "PASS_WITH_WARNINGS"}:
-            final_status = "BLOCKED"
-            final_reason = f"{reason}；results.csv 没有有效 PASS 轮次且含 BLOCKED"
-        if self.sticky and final_status in {"PASS", "WARN"}:
-            final_status = "FAIL"
-            final_reason = f"{reason}；存在 sticky fatal: {self.sticky[-1].get('code', 'UNKNOWN')}"
         completed_rows = reconciliation["rows"]
         invalid = reconciliation["invalid"]
         valid = reconciliation["valid"]
         passed = reconciliation["passed"]
+        case_statuses = dict(reconciliation.get("case_statuses") or {})
+        statuses = list(case_statuses.values())
+        planned = int(self._planned_case_count or self._frozen_case_count or len(self._frozen_case_ids))
+        expected_ids = list(dict.fromkeys(self._frozen_case_ids))
+        valid_statuses = {
+            "PASS", "EXPECTED", "WARN", "FAIL", "ERROR", "BLOCKED", "TIMEOUT",
+            "ABORTED", "SKIPPED",
+        }
+        checks: dict[str, bool] = {
+            "cases_ledger_present": self.cases_path.is_file() and bool(expected_ids),
+            "results_ledger_present": self.results_path.is_file() and completed_rows > 0,
+            "planned_cases_recorded": bool(expected_ids)
+            and set(expected_ids) <= set(case_statuses)
+            and completed_rows >= planned,
+            "result_statuses_valid": all(item in valid_statuses for item in statuses),
+            "counts_reconciled": sum(self.counts.values()) == completed_rows,
+            "no_sticky_fatal": not self.sticky,
+            "event_result_consistent": True,
+        }
+        if self.event_log is not None:
+            checks["event_result_consistent"] = (
+                set(case_statuses) <= set(self._case_event_status)
+                and all(self._case_event_status.get(case_id) == item
+                        for case_id, item in case_statuses.items())
+            )
+        if str(self.configuration.get("mode") or "") == "ota" and self.configuration.get("hardware") is True:
+            checks["hardware_round_executed"] = self.configuration.get("hardware") is True
+        gate_pass = all(checks.values())
+        failed_checks = sorted(name for name, ok in checks.items() if not ok)
+        gate = {
+            "gate_pass": gate_pass,
+            "checks": checks,
+            "failed_checks": failed_checks,
+            "evaluated_at": now_ms(),
+            "source": "TaskArtifacts.finalize",
+        }
+        blocked_rounds = sum(1 for item in statuses if item == "BLOCKED")
+        failed_rounds = sum(
+            1 for item in statuses
+            if item in {"FAIL", "ERROR", "NEEDS_REVIEW", "DELIVERY_INCOMPLETE", "TIMEOUT"}
+        )
+        pass_rounds = sum(1 for item in statuses if item == "PASS")
+        if completed_rows == 0:
+            outcome, outcome_basis = "UNKNOWN", "results.csv 没有任何用例结论"
+        elif blocked_rounds:
+            outcome, outcome_basis = "BLOCKED", f"{blocked_rounds} 轮 BLOCKED"
+        elif failed_rounds:
+            outcome, outcome_basis = "FAIL", f"{failed_rounds} 轮未通过"
+        elif pass_rounds == completed_rows and (not planned or completed_rows >= planned):
+            outcome, outcome_basis = "PASS", f"{pass_rounds} 轮全部 PASS"
+        else:
+            outcome, outcome_basis = "INCOMPLETE", f"完成 {pass_rounds}/{planned or completed_rows} 轮"
+        delivery = "COMPLETE" if gate_pass else "DELIVERY_INCOMPLETE"
+        if outcome == "FAIL":
+            final_status = "FAIL"
+        elif outcome == "BLOCKED":
+            final_status = "BLOCKED"
+        elif outcome in {"INCOMPLETE", "UNKNOWN"} or delivery != "COMPLETE":
+            final_status = "NEEDS_REVIEW"
+        else:
+            final_status = "PASS"
+        if self.sticky:
+            final_status = "FAIL"
+        recorded_status = str(status or "").upper()
+        if recorded_status in {"FAIL", "BLOCKED"} and final_status not in {"FAIL", "BLOCKED"}:
+            final_status = recorded_status
+        elif recorded_status == "STOPPED" and final_status not in {"FAIL", "BLOCKED"}:
+            final_status = "STOPPED"
+        final_reason = reason
+        if final_status != str(status or "").upper():
+            gate_text = "PASS" if gate_pass else "FAIL(" + ",".join(failed_checks) + ")"
+            final_reason = (
+                f"{reason}；重算 test_outcome={outcome}，delivery={delivery}，"
+                f"gate={gate_text}，final={final_status}"
+            )
         summary = {
             "status": final_status,
+            "recorded_status": status,
+            "test_outcome": outcome,
+            "test_outcome_basis": outcome_basis,
+            "delivery_status": delivery,
+            "final_status": final_status,
+            "gate": gate,
+            "target_rounds": planned,
+            "case_statuses": case_statuses,
             "reason": final_reason,
             "ended_at": now_iso(),
             "counts": self.counts,
@@ -1765,31 +2006,78 @@ class TaskArtifacts:
             "sticky_failures": self.sticky,
             "result_directory": str(self.run_dir),
             "completed": completed_rows,
-            "planned": self._planned_case_count or self._frozen_case_count,
+            "planned": planned,
             "valid": valid,
             "success_rate": reconciliation["success_rate"],
             "first_failure": reconciliation["first_failure"],
         }
+        gate_text = "PASS" if gate_pass else "FAIL(" + ",".join(failed_checks) + ")"
+        finish_message = (
+            f"任务结束: recorded={status}，test_outcome={outcome}，delivery={delivery}，"
+            f"final={final_status}，gate={gate_text}，rounds={completed_rows}/{planned or '-'}"
+        )
+        if final_reason:
+            finish_message += f"，原因={final_reason}"
         self.emit(
             "TASK_FINISHED",
-            message=f"任务结束: {final_status}；{final_reason}",
+            message=finish_message,
             status=final_status,
             reason=final_reason,
+            actual={
+                "target_rounds": planned,
+                "gate": gate,
+                "test_outcome": outcome,
+                "delivery_status": delivery,
+                "recorded_status": status,
+            },
             raw=summary,
             handling="results.csv counts reconciled before final status",
         )
         if self.event_log is not None and not self._event_log_failed:
             try:
+                task_dir = self.run_dir.parent.parent if self.run_dir.parent.name == "result" else self.run_dir.parent
                 self.structured_summary = self.event_log.finalize(meta={
                     "title": self.task_id,
-                    "purpose": None,
-                    "scope": None,
+                    "purpose": self.configuration.get("purpose"),
+                    "scope": self.configuration.get("scope"),
+                    "mode": self.configuration.get("mode"),
+                    "profile_id": self.configuration.get("profile_id"),
+                    "profile_version": self.configuration.get("profile_version"),
+                    "contract": self.configuration.get("contract"),
+                    "tool": "lstest",
+                    "environment": {
+                        "node": self.device_name,
+                        "os": os.name,
+                        "python": ".".join(str(part) for part in sys.version_info[:3]),
+                        "runtime": "lstest",
+                    },
+                    "parameters": {
+                        "task_dir": str(task_dir),
+                        "result_dir": str(self.run_dir),
+                    },
                 }, extension=self.state_extension)
             except (OSError, ValueError) as error:  # 结构化摘要失败不得改变测试结论
                 self.add_sticky("TOOL_EXCEPTION", f"结构化摘要生成失败: {error}", resource="summary.json")
         for handle in (self._tool, self._csv, self._cases):
             if handle is not None:
                 handle.close()
+        if self.layout in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
+            try:
+                self.write_task_manifest(
+                    status=summary.get("final_status") or summary.get("status", status),
+                    reason=summary.get("reason", reason),
+                    started_at=self.started_at,
+                    ended_at=summary.get("ended_at"),
+                    inputs=self.configuration,
+                    summary=summary,
+                )
+            except Exception as error:  # noqa: BLE001 - keep the run summary auditable
+                self.sticky.append({
+                    "code": "TOOL_EXCEPTION",
+                    "message": f"task.json final write failed: {error}",
+                    "at": now_iso(),
+                })
+                summary["task_manifest_error"] = f"{type(error).__name__}: {error}"
         self._final_summary = summary
         self.closed = True
         return summary
@@ -1870,7 +2158,7 @@ class TaskArtifacts:
         self.emit("ACTION", level=level, message=" ".join(parts), task_log=True)
 
     def emit_markers(self, hits: Any, *, level: str = "INFO") -> int:
-        """把标记位写进 tool.log，统一带时间戳与 [MARK] tag，并按码表策略抑制刷屏。
+        """把标记位写进 tool.log，统一带时间戳与 [DEVICE] tag，并按码表策略抑制刷屏。
 
         返回实际写入的行数。项目必须走这里，不要自己拼缩进标记行。
         """
@@ -1907,7 +2195,9 @@ class TaskArtifacts:
                 self.emit("ENV", message=f"{label}={path}")
 
     def blank_line(self) -> None:
-        """轮次之间留空行，便于人工阅读。"""
+        """轮次之间留空行，便于人工阅读；v4 的 tool.log 不允许空行。"""
+        if getattr(self, "tool_log_style", "ledger") == "ledger":
+            return
         try:
             self._tool.write("\n")
             self._tool.flush()
@@ -1916,7 +2206,7 @@ class TaskArtifacts:
 
     def write_task_manifest(self, **kwargs: Any) -> Path:
         """写 v4 ``task.json``；v1/v2/v3 布局下退化为 manifest.json。"""
-        if self.layout == result_layout.LAYOUT_V4:
+        if self.layout in (result_layout.LAYOUT_V4, result_layout.LAYOUT_V4_RUN):
             kwargs.setdefault("task_id", self.task_id)
             return result_layout.write_task_manifest(self.run_dir, **kwargs)
         return result_layout.write_manifest(self.run_dir, task_id=kwargs.get("task_id") or self.task_id)

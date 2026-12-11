@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from lstest.scripts import eventlog, result_layout
-from lstest.scripts.core import ConnectionSpec, TaskArtifacts
+from lstest.scripts.core import CaseResult, ConnectionSpec, TaskArtifacts
 from lstest.scripts.serial_capture import SerialManager
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -499,12 +499,24 @@ class TaskArtifactsIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             artifacts = TaskArtifacts(Path(tmp), "fixture", structured_events=True)
             artifacts.emit("TASK_STARTED", message="开始", expected={"mode": "smoke", "target_rounds": 1})
-            artifacts.emit("ROUND_RESULT", message="R1", round=1, status="PASS",
-                           actual={"attempts_total": 1, "first_success_attempt": 1})
-            artifacts.emit("TASK_END", message="结束", status="PASS",
-                           actual={"gate": {"gate_pass": True, "checks": {}}})
+            artifacts.freeze_cases([{"case_id": "c1", "scenario": "smoke"}])
+            artifacts.timeline_case_start("c1")
+            artifacts.record_case(CaseResult(
+                case_id="c1",
+                raw_status="PASS",
+                reviewed_status="PASS",
+                facts={"attempts_total": 1, "first_success_attempt": 1},
+            ))
             artifacts.finalize("PASS", "fixture")
             run_dir = artifacts.run_dir
+            artifacts.write_task_manifest(
+                status="PASS",
+                reason="fixture",
+                started_at="2026-11-25 14:47:00",
+                ended_at="2026-11-25 14:47:01",
+                inputs={"mode": "smoke"},
+                summary={"status": "PASS"},
+            )
             self.assertTrue(result_layout.resolve_required(run_dir, "events").is_file())
             self.assertTrue(result_layout.resolve_required(run_dir, "tool_log").is_file())
             self.assertTrue(result_layout.resolve_required(run_dir, "tool_live").is_file())
@@ -519,7 +531,10 @@ class TaskArtifactsIntegrationTests(unittest.TestCase):
             self.assertEqual(summary["final_status"], "PASS")
             self.assertEqual(eventlog.verify_bundle(run_dir), [])
             lines = tool_lines(run_dir)
-            self.assertEqual(len(lines), json.loads(summary_json(run_dir).read_text())["meta"]["events_count"])
+            self.assertGreaterEqual(
+                len(lines),
+                json.loads(summary_json(run_dir).read_text(encoding="utf-8"))["meta"]["events_count"],
+            )
 
     def test_structured_events_off_keeps_v1_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -567,13 +582,21 @@ class TimeContractLintTests(unittest.TestCase):
             structured.finalize("PASS", "fixture")
             lines = result_layout.resolve_required(structured.run_dir, "tool_live").read_text(encoding="utf-8").splitlines()
             self.assertTrue(lines)
-            self.assertRegex(lines[0][:23], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$")
+            self.assertRegex(lines[0][:23], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}$")
+            records = eventlog.read_events(result_layout.resolve_required(structured.run_dir, "events"))
+            self.assertTrue(records)
+            self.assertRegex(records[0].time or "", eventlog.TIME_RE)
 
     def test_module_source_has_no_forbidden_strftime(self) -> None:
         source = Path(eventlog.__file__).read_text(encoding="utf-8")
         self.assertNotIn("%Y-%m-%dT", source)
         self.assertNotIn("%H:%M:%SZ", source)
         self.assertNotIn("isoformat(", source)
+
+    def test_url_scheme_is_not_a_windows_absolute_path(self) -> None:
+        self.assertIsNone(eventlog.ABS_WIN_RE.search("https://example.test/ota.bin"))
+        self.assertIsNotNone(eventlog.ABS_WIN_RE.search(r"C:\\temp\\ota.bin"))
+        self.assertIsNotNone(eventlog.ABS_WIN_RE.search(r"D:/workspace/ota.bin"))
 
 
 class RedactionTests(unittest.TestCase):

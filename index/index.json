@@ -66,7 +66,7 @@
         "profile 必须来自真实日志取证；fixture 只能是文档 marker 派生的合成样本",
         "contract_mode 非 formal 时只允许 preflight/fixture，正式压测 BLOCKED"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -100,7 +100,7 @@
         "必须显式 --hardware 才打开串口/播放设备",
         "初始化超时、日志等级重试耗尽属可重试项，不自动退出任务"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -129,15 +129,16 @@
       ],
       "outputs": [
         "events/events.jsonl（机器真源）",
-        "events/tool.log（完整动作审计）",
-        "summary.md / summary.json / receipt.json"
+        "tool.log（完整动作审计）",
+        "cases.csv / results.csv / task.json / serial_logs/",
+        "reports/summary.md / reports/summary.json"
       ],
       "preconditions": [
         "profile.contract_mode=formal 才能用于正式压测",
         "缺时间戳的时序规则只能 SKIP，不得判 PASS",
         "项目适配器只搬原始行，不解析"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -164,13 +165,13 @@
       ],
       "outputs": [
         "events/events.jsonl",
-        "summary.md（轮末唯一 RESULT）"
+        "reports/summary.md（轮末唯一 RESULT）"
       ],
       "preconditions": [
         "coverage_policy missing_minimum=BLOCKED",
         "在线/半双工混跑必须有对应 profile 能力声明，禁止按项目名推断"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -197,12 +198,12 @@
       ],
       "outputs": [
         "events/events.jsonl",
-        "summary.md"
+        "reports/summary.md"
       ],
       "preconditions": [
         "静默窗口内不得有 wake_result；event_absent/event_not_during 规则必须来自 cases"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -231,13 +232,13 @@
       "outputs": [
         "events/events.jsonl（多轮）",
         "timeline / timing / coverage 统计",
-        "summary.md"
+        "reports/summary.md"
       ],
       "preconditions": [
         "长跑必须声明截止时长、停止条件与巡检项",
         "单轮失败不退出任务；异常隔离后继续下一可执行轮"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -304,7 +305,7 @@
         "禁止 .bin、task.log、tool_logs 与临时结果文件",
         "verdict 冲突时 gate_pass=false，最终状态禁止 PASS"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -325,18 +326,18 @@
       "profile": "不依赖 profile",
       "workflow": "wf.lstest.result-orchestration",
       "inputs": [
-        "结果目录（v1/v2/v3）"
+        "结果目录（v4 运行目录；v1/v2/v3 只读兼容）"
       ],
       "outputs": [
-        "README.md / manifest.json / summary.md / receipt.json",
-        "audit 报告（越界项）",
-        "migrate dry-run/apply 结果"
+        "task.json、tool.log、cases.csv、results.csv、serial_logs/、burn_logs/",
+        "audit 报告（v4 固定六项、格式与越界项）",
+        "v1/v2/v3 migrate dry-run/apply 结果"
       ],
       "preconditions": [
-        "v3 根目录只允许 README/manifest/summary/receipt + events/logs/reports/artifacts/evidence/milestones",
+        "v4 运行目录固定六项 + 可选 events/reports；v1/v2/v3 只通过 resolver 只读",
         "迁移默认 dry-run"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
+      "evidence_schema": "lstest.result-layout.v4",
       "version": "1.1.0",
       "status": "active"
     },
@@ -385,23 +386,26 @@
       "firmware_family": [
         "venusa-ws63"
       ],
-      "profile": "profiles/venusws63/profile.json（draft）",
+      "profile": "profiles/venusws63/ota.json",
       "workflow": "wf.lstest.ota-upgrade",
       "inputs": [
-        "OTA 包",
-        "轮次配置"
+        "OTA 目标版本与 env（pro/uat/sit）",
+        "control/csk/hisi 实时端口映射",
+        "断电模式 0/1/2/5 与单轮限制"
       ],
       "outputs": [
-        "轮次统计",
-        "OTA 报告"
+        "checks：ota_started/download_done/ota_done/online/version_match/env_match/power_cut/no_device_assert",
+        "events/events.jsonl、serial_logs/、results.csv、reports/summary.json|summary.md、task.json",
+        "任务结果目录与产物 sha256 清单"
       ],
       "preconditions": [
-        "证据缺口：仓库只有方法说明 docs/voice-validation/projects/venusws63/autobus-burn-ota-report.md，tools/ota/*.py 未随 Polaris 迁入",
-        "未补齐执行工具与真机证据前不得作为 active 能力驱动动作"
+        "端口必须由平台任务实时预检，不得直接信任历史 COM 号",
+        "OTA 前必须 console_enable：deviceinfo、flash.setloglev 4、console 1、flash.show",
+        "每次平台任务只允许一轮；成功后停止，不自动开始第二轮"
       ],
-      "evidence_schema": "lstest.result-layout.v3",
-      "version": "0.1.0",
-      "status": "gap"
+      "evidence_schema": "lstest.result-layout.v4",
+      "version": "1.0.0",
+      "status": "active"
     }
   ],
   "chips": [
@@ -477,7 +481,7 @@
         "test.state-coverage",
         "test.ota-upgrade"
       ],
-      "blocked_reason": "无 case pack；profile 未真机复核；OTA 只有方法文档"
+      "blocked_reason": "无 case pack；非 OTA 能力仍未真机复核；OTA runner 已实现，待平台单轮真机证据"
     },
     {
       "project_id": "midea-fa2",
@@ -624,12 +628,14 @@
     {
       "workflow_id": "wf.lstest.ota-upgrade",
       "steps": [
-        "（缺口）OTA 执行",
-        "轮次统计",
-        "报告"
+        "实时端口预检并覆盖 control/csk/hisi",
+        "断电上电 + console_enable + version/env 校验",
+        "监控 ota_start/download_progress/download_done/ota_done/MSpeech ONLINE",
+        "按 break-mode 在 download 或 upgrade 阶段断电",
+        "版本/env/assert 门禁与 reports/summary.json|summary.md 报告"
       ],
-      "entry": "未提供；仓库只剩方法文档，tools/ota/*.py 未迁入",
-      "status": "gap"
+      "entry": "python -u scripts/lstest.py ota --profile profiles/venusws63/ota.json --port control=<COMx> --port csk=<COMx> --port hisi=<COMx> --env sit --break-mode 5 --rounds 1 --hardware --session-file <session.json> --run-dir <result-dir>",
+      "status": "active"
     }
   ],
   "validators": [
@@ -681,6 +687,19 @@
     }
   ],
   "templates": [
+    {
+      "template_id": "result-layout-v4",
+      "doc": "references/result-layout-v4.md",
+      "root_layout": [
+        "serial_logs/",
+        "burn_logs/",
+        "tool.log",
+        "cases.csv",
+        "results.csv",
+        "task.json"
+      ],
+      "note": "tool.log 固定 YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]；LEVEL 不补齐空格；可选 events/ 与 reports/"
+    },
     {
       "template_id": "result-layout-v3",
       "doc": "references/result-layout-v3.md",
@@ -736,8 +755,8 @@
       "profile": "venusws63",
       "case_packs": [],
       "contract_mode": "draft",
-      "status": "gap",
-      "note": "无 case pack；OTA 只有方法文档"
+      "status": "active",
+      "note": "OTA runner 已实现（scripts/ota.py + profiles/venusws63/ota.json）；单轮真机证据由平台任务产出"
     },
     {
       "profile": "midea-fa2",
@@ -759,6 +778,6 @@
     ],
     "note": "burner 只写烧录产物到 result/ 下的 steps/tool_logs/serial_logs"
   },
-  "updated_at": "2026-11-19 12:34:30",
-  "updated_by": "NOAH-242"
+  "updated_at": "2026-12-10 19:58:00",
+  "updated_by": "ark002lstest"
 }

@@ -1,19 +1,17 @@
-﻿"""结果目录布局 v3：canonical 路径、旧布局 resolver、迁移与 manifest。
+﻿"""结果目录布局：v4 运行目录、旧布局 resolver、迁移与 manifest。
 
-最终布局（郑保山 2026-11-13 授权）：
+v4 运行目录（新任务默认）：
 
 ```text
-result/<run-id>/
-├── README.md
-├── manifest.json
-├── summary.md
-├── receipt.json
-├── events/{tool.log,events.jsonl,rounds.jsonl}
-├── logs/{serial/,runner.log,window.log,cloud.log}
-├── reports/{results.csv,validation.json,preflight.json,status.json,evidence-summary.json}
-├── artifacts/{audio/,recorder/,screenshots/}
-├── evidence/{raw/,indexes/,hashes/}
-└── milestones/stage-index.json
+result/<YYYYmmddHHMM>/
+├── serial_logs/
+├── burn_logs/
+├── tool.log
+├── cases.csv
+├── results.csv
+├── task.json
+├── events/                 # 可选：events.jsonl、rounds.jsonl、raw/
+└── reports/                # 可选：仅 summary.json / summary.md
 ```
 
 兼容层（只读，不删除、不改写历史证据）：
@@ -21,6 +19,7 @@ result/<run-id>/
 - v1：``serial_logs/``、``tool.log``、``results.csv``、``cases.csv``
 - v2：根目录 ``events.jsonl``、``summary.json``、``raw/``
 - v2.5（NOAH-71 早期草案）：``machine/``、``execution_logs/``
+- v3：``events/``、``logs/``、``reports/``、``artifacts/``、``evidence/``、``milestones/``
 - 旧 ``cloud_run/`` 日志目录
 
 所有读取方（ToolLogValidator、receipt、ark-archive、ark-kb evidence）都应通过
@@ -32,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,19 +51,27 @@ ROOT_FILES_V4: tuple[str, ...] = ("tool.log", "cases.csv", "results.csv", "task.
 ROOT_DIRS_V4: tuple[str, ...] = ("serial_logs", "burn_logs")
 ROOT_ALLOWED_V4: tuple[str, ...] = ROOT_FILES_V4 + ROOT_DIRS_V4
 RUN_CORE: frozenset[str] = frozenset({"tool.log", "cases.csv", "results.csv", "serial_logs"})
+V4_REQUIRED: frozenset[str] = frozenset({
+    "tool.log", "cases.csv", "results.csv", "serial_logs", "burn_logs", "task.json",
+})
+V4_TOOL_TAGS: frozenset[str] = frozenset({
+    "SYSTEM", "CASE", "ACTION", "COMMAND", "DEVICE", "ONLINE", "PLAYER",
+    "ERROR", "RESULT", "SUMMARY",
+})
+V4_TOOL_LINE_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - "
+    r"(?:INFO|WARN|ERROR|DEBUG) - \[([A-Z]+)\] .+$"
+)
+V4_REPORT_ALLOWED: frozenset[str] = frozenset({
+    "summary.json", "summary.md",
+})
+V4_EVENT_ALLOWED: frozenset[str] = frozenset({"events.jsonl", "rounds.jsonl"})
 V4_RUN_BUNDLE_MAP: dict[str, str] = {
     "events": "events/events.jsonl",
     "rounds": "events/rounds.jsonl",
     "raw_dir": "events/raw",
     "summary_json": "reports/summary.json",
-    "validation": "reports/validation.json",
-    "preflight": "reports/preflight.json",
-    "status": "reports/status.json",
-    "evidence_summary": "reports/evidence-summary.json",
-    "finalize": "reports/finalize.json",
     "summary_md": "reports/summary.md",
-    "readme": "reports/README.md",
-    "manifest": "reports/manifest.json",
     "tool_live": "tool.log",
 }
 V4_MAP: dict[str, str] = {
@@ -167,9 +175,15 @@ ENTRIES: dict[str, Entry] = {
     "task": Entry("task", "task.json", "file", "machine", "任务执行信息（身份/结论/产物哈希）"),
 }
 
-ROOT_FILES: tuple[str, ...] = ("README.md", "manifest.json", "summary.md", "receipt.json")
-ROOT_DIRS: tuple[str, ...] = ("events", "logs", "reports", "artifacts", "evidence", "milestones")
-ROOT_ALLOWED: tuple[str, ...] = ROOT_FILES + ROOT_DIRS
+ROOT_FILES_V3: tuple[str, ...] = ("README.md", "manifest.json", "summary.md", "receipt.json")
+ROOT_DIRS_V3: tuple[str, ...] = ("events", "logs", "reports", "artifacts", "evidence", "milestones")
+ROOT_ALLOWED_V3: tuple[str, ...] = ROOT_FILES_V3 + ROOT_DIRS_V3
+
+# Compatibility aliases retained for callers that explicitly work with the
+# historical v3 layout.  New runs use the V4 constants/functions above.
+ROOT_FILES = ROOT_FILES_V3
+ROOT_DIRS = ROOT_DIRS_V3
+ROOT_ALLOWED = ROOT_ALLOWED_V3
 
 # 旧布局（v1/v2/过渡）允许出现在根目录的名字；validator 只告警不判错。
 LEGACY_ROOT_FILES: frozenset[str] = frozenset({
@@ -181,7 +195,7 @@ LEGACY_ROOT_DIRS: frozenset[str] = frozenset({
     "serial_logs", "raw", "machine", "execution_logs", "recorder", "cloud_run", "audio", "screenshots",
 })
 
-READING_ORDER: tuple[tuple[str, str], ...] = (
+READING_ORDER_V3: tuple[tuple[str, str], ...] = (
     ("README.md", "先看本说明，确认目录口径与阅读顺序"),
     ("summary.md", "最终结论、双成功率、首败与下一步"),
     ("events/tool.log", "完整动作审计：每个事件一行、毫秒、TOOL+DEVICE"),
@@ -194,21 +208,46 @@ READING_ORDER: tuple[tuple[str, str], ...] = (
     ("milestones/", "阶段里程碑与 stage-index"),
 )
 
+READING_ORDER_V4: tuple[tuple[str, str], ...] = (
+    ("tool.log", "单行动作/设备/判定流水账；固定六项之一"),
+    ("reports/summary.md", "人类可读结论；由 events.jsonl 确定性生成"),
+    ("task.json", "运行身份、结论与全部产物 SHA-256"),
+    ("results.csv", "每用例一行终态；标准列固定"),
+    ("cases.csv", "设备动作前冻结的用例；标准列固定"),
+    ("serial_logs/", "设备原始串口证据"),
+    ("events/events.jsonl", "可选机器真源；点号毫秒时间"),
+    ("burn_logs/", "烧录等工具原始输出"),
+)
+
+# Explicit historical name; use READING_ORDER_V4 for new work.
+READING_ORDER = READING_ORDER_V3
+
 
 # ---------------------------------------------------------------------------
 # 路径解析
 # ---------------------------------------------------------------------------
 
-def path(run_dir: Path | str, key: str, layout: str = LAYOUT_V3) -> Path:
+def canonical_paths(layout: str = LAYOUT_V4) -> dict[str, str]:
+    """返回指定布局下可用的逻辑产物及其 canonical 相对路径。"""
+    if layout in (LAYOUT_V4, LAYOUT_V4_RUN):
+        paths: dict[str, str] = {}
+        for key in ENTRIES:
+            rel = V4_MAP.get(key) or V4_RUN_BUNDLE_MAP.get(key)
+            if rel:
+                paths[key] = rel
+        return paths
+    return {key: entry.rel for key, entry in ENTRIES.items()}
+
+
+def path(run_dir: Path | str, key: str, layout: str = LAYOUT_V4) -> Path:
     """返回某个逻辑产物在指定布局下的 canonical 路径。"""
     entry = _entry(key)
     run_dir = Path(run_dir)
     if layout in (LAYOUT_V4, LAYOUT_V4_RUN):
-        if key in V4_MAP:
-            return run_dir / V4_MAP[key]
-        if key in V4_RUN_BUNDLE_MAP:
-            return run_dir / V4_RUN_BUNDLE_MAP[key]
-        return run_dir / entry.rel
+        rel = V4_MAP.get(key) or V4_RUN_BUNDLE_MAP.get(key)
+        if rel is None:
+            raise KeyError(f"{key} is not part of {layout}")
+        return run_dir / rel
     if layout in (LAYOUT_V3,):
         return run_dir / entry.rel
     if layout == LAYOUT_TRANSITIONAL:
@@ -285,9 +324,17 @@ def resolve_required(run_dir: Path | str, key: str) -> Path:
     return found
 
 
-def normalize_reference(rel: str) -> str:
-    """把旧相对引用改成 v3 canonical 相对路径（不改变文件）。"""
+def normalize_reference(rel: str, layout: str = LAYOUT_V4) -> str:
+    """把相对引用改写成指定布局的 canonical 路径（不改变文件）。"""
     base = _strip_ref_suffix(rel)
+    if layout in (LAYOUT_V4, LAYOUT_V4_RUN):
+        for key, entry in ENTRIES.items():
+            canonical = V4_MAP.get(key) or V4_RUN_BUNDLE_MAP.get(key)
+            if not canonical:
+                continue
+            if base in (canonical, entry.rel) or base in entry.aliases:
+                return canonical
+        return base
     for entry in ENTRIES.values():
         if base == entry.rel:
             return base
@@ -305,7 +352,7 @@ def resolve_relative(run_dir: Path | str, rel: str) -> Path | None:
     base = _strip_ref_suffix(rel)
     if not base:
         return None
-    candidates = [base, normalize_reference(base)]
+    candidates = [base, normalize_reference(base, detect_layout(run_dir))]
     for entry in ENTRIES.values():
         if base == entry.rel or base in entry.aliases:
             candidates.extend([entry.rel, *entry.aliases])
@@ -407,13 +454,15 @@ def audit(run_dir: Path | str) -> dict[str, Any]:
                if (found := resolve(root, key)) is not None}
     missing: list[str] = []
     if layout == LAYOUT_V4_RUN:
-        for name in sorted(RUN_CORE):
+        for name in sorted(V4_REQUIRED):
             if name not in actual:
                 missing.append(name)
+        _audit_v4_semantics(root, violations)
     elif layout == LAYOUT_V3:
         for key in ("readme", "manifest", "summary_md", "events", "tool_log"):
             if key not in present:
                 missing.append(ENTRIES[key].rel)
+    canonical = canonical_paths(layout)
     derived = ["manifest", "tool_log", "summary_md", "summary_json", "validation"]
     return {
         "run_dir": str(root),
@@ -424,8 +473,8 @@ def audit(run_dir: Path | str) -> dict[str, Any]:
         "legacy_entries": legacy,
         "present": present,
         "missing": missing,
-        "derived_from_events": [ENTRIES[key].rel for key in derived],
-        "canonical": {key: ENTRIES[key].rel for key in ENTRIES},
+        "derived_from_events": [canonical[key] for key in derived if key in canonical],
+        "canonical": canonical,
     }
 
 
@@ -438,11 +487,141 @@ def _suggestion(name: str) -> str:
     return "先确认归属再迁移"
 
 
+def _audit_v4_semantics(root: Path, violations: list[dict[str, str]]) -> None:
+    """v4 运行目录的语义审计：文件存在不等于格式合规。"""
+
+    def add(name: str, message: str) -> None:
+        violations.append({"name": name, "reason": "FORMAT", "suggestion": message})
+
+    try:  # 延迟导入，避免 result_layout <-> core 的模块初始化环
+        from .core import TaskArtifacts
+    except ImportError:  # pragma: no cover - 直接执行回退
+        from core import TaskArtifacts  # type: ignore
+
+    task_path = root / "task.json"
+    task_status = ""
+    if task_path.is_file():
+        try:
+            payload = json.loads(task_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            add("task.json", f"不是合法 JSON: {error}")
+            payload = {}
+        if payload:
+            if payload.get("schema") != TASK_SCHEMA:
+                add("task.json", f"schema 必须是 {TASK_SCHEMA}")
+            if str(payload.get("layout")) != LAYOUT_V4_RUN:
+                add("task.json", f"layout 必须是 {LAYOUT_V4_RUN}")
+            artifacts = payload.get("artifacts")
+            if not isinstance(artifacts, list):
+                add("task.json", "artifacts 必须是数组")
+            else:
+                for item in artifacts:
+                    if not isinstance(item, Mapping) or set(item) != {"path", "bytes", "sha256"}:
+                        add("task.json", "artifacts 每项必须且只能包含 path/bytes/sha256")
+                        break
+            for finding in verify_task_manifest(root):
+                add("task.json", finding.get("message") or finding.get("code") or "产物校验失败")
+            task_status = str((payload.get("task") or {}).get("status") or "").upper()
+
+    for name, expected in (
+        ("cases.csv", TaskArtifacts.CASE_FIELDS),
+        ("results.csv", TaskArtifacts.RESULT_FIELDS),
+    ):
+        path = root / name
+        if not path.is_file():
+            continue
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as handle:
+                header = next(csv.reader(handle), [])
+        except OSError as error:
+            add(name, f"无法读取: {error}")
+            continue
+        if header != list(expected):
+            add(name, "列必须与 TaskArtifacts 标准字段完全一致，项目差异写入 facts_json")
+
+    results_path = root / "results.csv"
+    result_rows: list[dict[str, str]] = []
+    if results_path.is_file():
+        try:
+            with results_path.open("r", encoding="utf-8-sig", newline="") as handle:
+                result_rows = list(csv.DictReader(handle))
+        except (OSError, csv.Error) as error:
+            add("results.csv", f"无法读取: {error}")
+        else:
+            valid = {"PASS", "EXPECTED", "WARN", "FAIL", "ERROR", "BLOCKED", "TIMEOUT", "ABORTED", "SKIPPED"}
+            if not result_rows:
+                add("results.csv", "至少需要一条用例终态；空表不能签发")
+            for index, row in enumerate(result_rows, start=2):
+                status = str(row.get("final_status") or "").upper()
+                if status not in valid:
+                    add("results.csv", f"第 {index} 行 final_status 非标准值: {status or '<空>'}")
+
+    tool_path = root / "tool.log"
+    if tool_path.is_file():
+        for number, line in enumerate(tool_path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            if not line.strip():
+                add("tool.log", f"第 {number} 行是空行；v4 每个事件恰好一行")
+                continue
+            match = V4_TOOL_LINE_RE.match(line)
+            if not match:
+                add("tool.log", f"第 {number} 行不符合 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`")
+                continue
+            if match.group(1) not in V4_TOOL_TAGS:
+                add("tool.log", f"第 {number} 行使用未登记标签 {match.group(1)}")
+
+    reports = root / "reports"
+    if reports.is_dir():
+        for item in sorted(reports.iterdir()):
+            if item.is_dir() or item.name not in V4_REPORT_ALLOWED:
+                add(f"reports/{item.name}", "v4 reports/ 只允许 summary.json / summary.md；禁止自造汇总")
+
+    events = root / "events"
+    if events.is_dir():
+        for item in sorted(events.iterdir()):
+            if item.is_dir():
+                if item.name != "raw":
+                    add(f"events/{item.name}", "v4 events/ 只允许 events.jsonl、rounds.jsonl 和 raw/")
+            elif item.name not in V4_EVENT_ALLOWED:
+                add(f"events/{item.name}", "v4 events/ 只允许 events.jsonl、rounds.jsonl 和 raw/")
+
+    summary_path = reports / "summary.json"
+    summary: Mapping[str, Any] = {}
+    if summary_path.is_file():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            add("reports/summary.json", f"不是合法 JSON: {error}")
+    if summary:
+        final = str(summary.get("final_status") or "").upper()
+        if not final:
+            add("reports/summary.json", "缺少 final_status")
+        gate = summary.get("gate")
+        if not isinstance(gate, Mapping):
+            add("reports/summary.json", "缺少 TASK_END.gate，不能签发")
+        elif gate.get("gate_pass") is False and final == "PASS":
+            add("reports/summary.json", "gate_pass=false 却判定 final_status=PASS")
+        if task_status and final and task_status != final:
+            add("task.json", f"task.status={task_status} 与 summary.final_status={final} 不一致")
+        if tool_path.is_file():
+            final_lines = [
+                line for line in tool_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if "[RESULT]" in line and "final=" in line
+            ]
+            line_final = ""
+            if final_lines:
+                match = re.search(r"final=([A-Z_]+)", final_lines[-1])
+                line_final = match.group(1) if match else ""
+            if final == "PASS" and line_final != "PASS":
+                add("tool.log", "summary.final_status=PASS 但 TASK_END 行未给出 final=PASS")
+            if final and final != "PASS" and line_final == "PASS":
+                add("tool.log", f"summary.final_status={final} 但 TASK_END 行仍写 final=PASS")
+
+
 # ---------------------------------------------------------------------------
 # 目录创建 / README / manifest
 # ---------------------------------------------------------------------------
 
-def ensure_dirs(run_dir: Path | str, layout: str = LAYOUT_V3) -> dict[str, Path]:
+def ensure_dirs(run_dir: Path | str, layout: str = LAYOUT_V4) -> dict[str, Path]:
     root = Path(run_dir)
     created: dict[str, Path] = {}
     if layout == LAYOUT_V4:
@@ -469,49 +648,56 @@ def ensure_dirs(run_dir: Path | str, layout: str = LAYOUT_V3) -> dict[str, Path]
 
 
 def write_readme(run_dir: Path | str, *, task_id: str | None = None,
-                 notes: Sequence[str] = ()) -> Path:
-    """生成根目录 README.md，固定阅读顺序；重复执行结果一致。"""
+                 notes: Sequence[str] = (), layout: str | None = None) -> Path:
+    """生成旧 v3 布局说明；v4 运行目录不再生成 README。"""
     root = Path(run_dir)
     root.mkdir(parents=True, exist_ok=True)
-    lines = [
-        README_MARKER,
-        "# 测试结果目录说明",
-        "",
-        f"任务：`{task_id or root.name}`",
-        f"布局：`{LAYOUT_V3}`（canonical：{MANIFEST_SCHEMA}）",
-        "",
-        "## 阅读顺序",
-        "",
-    ]
-    for index, (name, purpose) in enumerate(READING_ORDER, start=1):
-        lines.append(f"{index}. `{name}` —— {purpose}")
-    lines.extend([
-        "",
-        "## 根目录保留项",
-        "",
-        "文件：" + "、".join(f"`{name}`" for name in ROOT_FILES),
-        "",
-        "目录：" + "、".join(f"`{name}/`" for name in ROOT_DIRS),
-        "",
-        "其他 JSON/日志不得散落在根目录：机器报告进 `reports/`，执行日志进 `logs/`，"
-        "原始证据进 `evidence/`，录音/音频/截图进 `artifacts/`。",
-        "",
-        "## 口径",
-        "",
-        "- `events/events.jsonl` 是机器真源；`events/tool.log`、`summary.md`、`reports/summary.json` 只能由它确定性生成。",
-        "- `events/tool.log` 是完整动作审计：一个事件一行、毫秒北京时间、TOOL + DEVICE。",
-        "- 结论以 `summary.md`、`reports/summary.json` 与 `receipt.json` 为准；缺 receipt 表示未签发回执。",
-        "- 旧布局（根目录 JSON、`serial_logs/`、`cloud_run/`）仍可读：读取方必须用相对路径 resolver，不复制、不改写证据。",
-        "- `manifest.json` 记录每个产物的大小与 SHA-256，迁移记录另见 `reports/migration-manifest.json`。",
-        "",
-    ])
+    effective = layout or detect_layout(root)
+    if effective == LAYOUT_V4:
+        raise ValueError("v4 根目录包含多个运行目录；请对具体的 result/<run> 执行 readme")
+    if effective == LAYOUT_V4_RUN:
+        raise ValueError("v4 运行目录固定六项，使用 task.json；不再生成 reports/README.md")
+    else:
+        lines = [
+            README_MARKER,
+            "# 测试结果目录说明",
+            "",
+            f"任务：`{task_id or root.name}`",
+            f"布局：`{LAYOUT_V3}`（canonical：{MANIFEST_SCHEMA}）",
+            "",
+            "## 阅读顺序",
+            "",
+        ]
+        for index, (name, purpose) in enumerate(READING_ORDER_V3, start=1):
+            lines.append(f"{index}. `{name}` —— {purpose}")
+        lines.extend([
+            "",
+            "## 根目录保留项",
+            "",
+            "文件：" + "、".join(f"`{name}`" for name in ROOT_FILES_V3),
+            "",
+            "目录：" + "、".join(f"`{name}/`" for name in ROOT_DIRS_V3),
+            "",
+            "其他 JSON/日志不得散落在根目录：机器报告进 `reports/`，执行日志进 `logs/`，"
+            "原始证据进 `evidence/`，录音/音频/截图进 `artifacts/`。",
+            "",
+            "## 口径",
+            "",
+            "- `events/events.jsonl` 是机器真源；`events/tool.log`、`summary.md`、`reports/summary.json` 只能由它确定性生成。",
+            "- `events/tool.log` 是完整动作审计：一个事件一行、毫秒北京时间、TOOL + DEVICE。",
+            "- 结论以 `summary.md`、`reports/summary.json` 与 `receipt.json` 为准；缺 receipt 表示未签发回执。",
+            "- 旧布局（根目录 JSON、`serial_logs/`、`cloud_run/`）仍可读：读取方必须用相对路径 resolver，不复制、不改写证据。",
+            "- `manifest.json` 记录每个产物的大小与 SHA-256，迁移记录另见 `reports/migration-manifest.json`。",
+            "",
+        ])
+        target = root / "README.md"
     if notes:
         lines.append("## 备注")
         lines.append("")
         for note in notes:
             lines.append(f"- {note}")
         lines.append("")
-    target = root / "README.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines), encoding="utf-8")
     return target
 
@@ -519,9 +705,14 @@ def write_readme(run_dir: Path | str, *, task_id: str | None = None,
 def write_manifest(run_dir: Path | str, *, task_id: str | None = None,
                    migration: Mapping[str, Any] | None = None,
                    extra: Mapping[str, Any] | None = None) -> Path:
-    """生成根目录 manifest.json：相对路径、大小、SHA-256 与旧/新映射。"""
+    """生成旧 v3 布局 manifest；v4 运行目录只使用 ``task.json``。"""
     root = Path(run_dir)
     root.mkdir(parents=True, exist_ok=True)
+    effective = detect_layout(root)
+    if effective == LAYOUT_V4:
+        raise ValueError("v4 根目录包含多个运行目录；请对具体的 result/<run> 执行 manifest")
+    if effective == LAYOUT_V4_RUN:
+        raise ValueError("v4 运行目录固定六项，使用 task.json；不再生成 reports/manifest.json")
     entries: list[dict[str, Any]] = []
     for key, entry in ENTRIES.items():
         if key in {"manifest", "readme", "task"}:
@@ -551,8 +742,8 @@ def write_manifest(run_dir: Path | str, *, task_id: str | None = None,
         "layout": LAYOUT_V3,
         "generated_at": now_text(),
         "task_id": task_id or root.name,
-        "reading_order": [name for name, _ in READING_ORDER],
-        "root_allowed": {"files": list(ROOT_FILES), "dirs": list(ROOT_DIRS)},
+        "reading_order": [name for name, _ in READING_ORDER_V3],
+        "root_allowed": {"files": list(ROOT_FILES_V3), "dirs": list(ROOT_DIRS_V3)},
         "entries": entries,
     }
     if extra:
@@ -580,17 +771,18 @@ def write_task_manifest(run_dir: Path | str, *, task_id: str | None = None,
                         lifecycle: Mapping[str, Any] | None = None,
                         summary: Mapping[str, Any] | None = None,
                         task_meta: Mapping[str, Any] | None = None) -> Path:
-    """写 v4 根目录 ``task.json``：运行身份、结论与产物 SHA-256。
+    """写 v4 运行目录 ``task.json``：运行身份、结论与产物 SHA-256。
 
-    清单不包含自身，保证文件自洽可校验；其余四项（serial_logs/、tool.log、
-    cases.csv、results.csv）逐项登记 ``path``/``bytes``/``hash``。
+    清单不包含自身，保证文件自洽可校验；运行产物逐项登记
+    ``path``/``bytes``/``sha256``。``layout`` 描述实际被检测到的运行目录
+    形态：``<task>/result/<run>`` 为 ``v4-run``。
     """
     root = Path(run_dir)
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now(BEIJING)
     payload: dict[str, Any] = {
         "schema": TASK_SCHEMA,
-        "layout": LAYOUT_V4,
+        "layout": _manifest_layout(root),
         "generated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "task": {
             "task_id": task_id or root.name,
@@ -624,7 +816,13 @@ def _v4_artifact_entries(root: Path) -> list[dict[str, Any]]:
     for sub in ("serial_logs", "burn_logs"):
         folder = root / sub
         if folder.is_dir():
-            candidates.extend(sorted(folder.glob("*.log")))
+            candidates.extend(sorted(item for item in folder.rglob("*") if item.is_file()))
+    # 结构化证据也是本次运行的产物；task.json 只登记文件，不把目录
+    # 当成可计算 SHA 的对象。
+    for sub in ("events", "reports"):
+        folder = root / sub
+        if folder.is_dir():
+            candidates.extend(sorted(item for item in folder.rglob("*") if item.is_file()))
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in candidates:
@@ -638,7 +836,7 @@ def _v4_artifact_entries(root: Path) -> list[dict[str, Any]]:
             entries.append({
                 "path": item.relative_to(root).as_posix(),
                 "bytes": item.stat().st_size,
-                "hash": "sha256:" + _sha256(item),
+                "sha256": _sha256(item),
             })
         except OSError:
             continue
@@ -670,22 +868,33 @@ def verify_task_manifest(run_dir: Path | str) -> list[dict[str, str]]:
         if item.get("bytes") is not None and found.stat().st_size != item["bytes"]:
             findings.append({"code": "TASK_MANIFEST_SIZE", "level": "ERROR",
                              "message": f"大小不一致: {rel}"})
-        declared = str(item.get("hash") or "")
-        algo, _, digest = declared.partition(":")
-        if algo != "sha256" or not digest:
-            findings.append({"code": "TASK_MANIFEST_HASH_FORMAT", "level": "ERROR",
-                             "message": f"hash 必须是 sha256:<hex>：{rel}"})
-        elif _sha256(found) != digest:
+        declared = str(item.get("sha256") or "")
+        if len(declared) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in declared):
+            findings.append({"code": "TASK_MANIFEST_SHA_FORMAT", "level": "ERROR",
+                             "message": f"sha256 必须是 64 位十六进制：{rel}"})
+        elif _sha256(found) != declared.lower():
             findings.append({"code": "TASK_MANIFEST_SHA", "level": "ERROR",
                              "message": f"SHA-256 不一致: {rel}"})
     return findings
+
+
+def _manifest_layout(root: Path) -> str:
+    """Return the layout name stored inside a run-level ``task.json``."""
+    actual = {item.name for item in root.iterdir()} if root.is_dir() else set()
+    if RUN_CORE <= actual or root.parent.name == "result" or root.name == "result":
+        return LAYOUT_V4_RUN
+    return LAYOUT_V4
 
 
 def verify_manifest(run_dir: Path | str) -> list[dict[str, str]]:
     """核对 manifest 记录的大小/SHA 是否仍然成立。"""
     root = Path(run_dir)
     findings: list[dict[str, str]] = []
-    manifest_path = root / "manifest.json"
+    layout = detect_layout(root)
+    manifest_path = (
+        root / "reports" / "manifest.json"
+        if layout == LAYOUT_V4_RUN else root / "manifest.json"
+    )
     if not manifest_path.is_file():
         return [{"code": "MANIFEST_MISSING", "level": "ERROR", "message": "缺少 manifest.json"}]
     try:
@@ -856,7 +1065,11 @@ def apply_migration(run_dir: Path | str, *, plan: Mapping[str, Any] | None = Non
             target.parent.mkdir(parents=True, exist_ok=True)
             mtime_ns = source.stat().st_mtime_ns
             source.rename(target)
-            os.utime(target, ns=(mtime_ns, mtime_ns), follow_symlinks=False)
+            try:
+                os.utime(target, ns=(mtime_ns, mtime_ns), follow_symlinks=False)
+            except NotImplementedError:
+                # Windows 不支持 follow_symlinks=False；迁移目标是普通文件/目录。
+                os.utime(target, ns=(mtime_ns, mtime_ns))
             record = dict(move)
             record["mtime"] = move.get("mtime") or _mtime_text(target)
             record["mtime_after"] = _mtime_text(target)
@@ -947,21 +1160,27 @@ def layout_document() -> dict[str, Any]:
     """给 schema/文档/校验器读取的布局自描述。"""
     return {
         "schema": MANIFEST_SCHEMA,
-        "layout": LAYOUT_V3,
-        "root_allowed": {"files": list(ROOT_FILES), "dirs": list(ROOT_DIRS)},
-        "reading_order": [name for name, _ in READING_ORDER],
-        "canonical": {key: entry.rel for key, entry in ENTRIES.items()},
+        "layout": LAYOUT_V4,
+        "run_layout": LAYOUT_V4_RUN,
+        "root_allowed": {"files": list(ROOT_FILES_V4), "dirs": list(ROOT_DIRS_V4)},
+        "optional_dirs": ["events", "reports"],
+        "reading_order": [name for name, _ in READING_ORDER_V4],
+        "canonical": canonical_paths(LAYOUT_V4_RUN),
         "legacy_readable": {
             "v1": ["tool.log", "results.csv", "cases.csv", "serial_logs/"],
             "v2": ["events.jsonl", "summary.json", "raw/", "tool.live.log"],
             "v2.5": ["machine/", "execution_logs/"],
+            "v3": ["README.md", "manifest.json", "summary.md", "receipt.json",
+                   "events/", "logs/", "reports/", "artifacts/", "evidence/", "milestones/"],
             "other": ["cloud_run/"],
         },
         "rules": [
-            "根目录只允许 README.md/manifest.json/summary.md/receipt.json 与 "
-            "events/logs/reports/artifacts/evidence/milestones 六个目录",
-            "机器报告进 reports/，执行日志进 logs/，原始证据进 evidence/，音视频进 artifacts/",
+            "一次运行一个 result/<YYYYmmddHHMM>/ 目录，固定 serial_logs/、burn_logs/、"
+            "tool.log、cases.csv、results.csv、task.json",
+            "tool.log 固定 YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]；LEVEL 不补齐空格；"
+            "标签只有 SYSTEM/CASE/ACTION/COMMAND/DEVICE/ONLINE/PLAYER/ERROR/RESULT/SUMMARY",
+            "结构化事件允许附加 events/ 与 reports/，但不替代固定六项",
             "旧布局通过 resolver 读取；迁移只移动、不删除、不覆盖，并记录 SHA/mtime/原路径",
-            "conclusion 只认 summary.md / reports/summary.json / receipt.json，禁止 hand-write tool.log",
+            "结论只认 reports/summary.json / reports/summary.md / task.json；禁止手改 tool.log",
         ],
     }

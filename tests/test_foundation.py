@@ -158,19 +158,24 @@ class FoundationTests(unittest.TestCase):
 
     def test_artifacts_flush_without_merged_serial_log(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifacts = TaskArtifacts(Path(directory), "fixture", ["case_id", "raw_status", "reviewed_status", "reason", "facts", "evidence"])
+            artifacts = TaskArtifacts(Path(directory), "fixture")
+            artifacts.freeze_cases([{"case_id": "one", "scenario": "fixture"}])
             artifacts.update_progress(completed=0, target=1)
             artifacts.record_case(CaseResult("one", "PASS", reason="fixture"))
             summary = artifacts.finalize("PASS", "fixture complete")
             self.assertEqual(summary["status"], "PASS")
+            artifacts.write_task_manifest(status=summary["status"], summary=summary)
             self.assertTrue((artifacts.run_dir / "tool.log").read_text(encoding="utf-8"))
             self.assertTrue((artifacts.run_dir / "results.csv").is_file())
             self.assertTrue((artifacts.run_dir / "cases.csv").is_file())
-            self.assertEqual({item.name for item in artifacts.run_dir.iterdir()}, {"serial_logs", "tool.log", "results.csv", "cases.csv"})
+            self.assertEqual(
+                {item.name for item in artifacts.run_dir.iterdir()},
+                {"serial_logs", "burn_logs", "tool.log", "results.csv", "cases.csv", "task.json"},
+            )
 
     def test_tool_log_uses_fixed_human_readable_node_template(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifacts = TaskArtifacts(Path(directory), "human-log")
+            artifacts = TaskArtifacts(Path(directory), "human-log", layout="v1")
             artifacts.freeze_cases([{
                 "case_id": "online-weather-01",
                 "scenario": "online-interaction",
@@ -303,7 +308,7 @@ class FoundationTests(unittest.TestCase):
             artifacts.finalize("PASS", "fixture complete")
             (artifacts.run_dir / "registration_handoff.json").write_text("{}", encoding="utf-8")
             errors = ToolLogValidator().validate_run(artifacts.run_dir)
-            self.assertTrue(any("非标准运行产物" in item for item in errors))
+            self.assertTrue(any("非标准产物" in item for item in errors))
 
     def test_results_reconcile_supports_large_auditable_facts_json(self):
         """A valid compat summary must not hit csv's small default field cap."""
@@ -332,7 +337,7 @@ class FoundationTests(unittest.TestCase):
 
     def test_user_stop_keeps_four_artifacts_and_aborted_results_row(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifacts = TaskArtifacts(Path(directory), "user-stop")
+            artifacts = TaskArtifacts(Path(directory), "user-stop", layout="v1")
             self._freeze(artifacts, "done", "interrupted")
             artifacts.record_case(CaseResult("done", "PASS", reason="fixture"))
             artifacts.stop.request("USER_STOP")
@@ -346,7 +351,7 @@ class FoundationTests(unittest.TestCase):
 
     def test_exception_counts_accumulate_across_rounds_and_are_persisted(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifacts = TaskArtifacts(Path(directory), "exception-summary")
+            artifacts = TaskArtifacts(Path(directory), "exception-summary", layout="v1")
             artifacts.record_case(CaseResult("round-1", "PASS", reason="fixture"))
             artifacts.record_case(CaseResult("round-2", "FAIL", reason="fixture"))
             artifacts.record_case(CaseResult("round-3", "BLOCKED", reason="fixture"))
@@ -369,9 +374,9 @@ class FoundationTests(unittest.TestCase):
             manager = SerialManager(spec.ports, artifacts, factory=FakeSerial)
             manager.start()
             time.sleep(0.05)
-            manager.stop()
+            manager.finish("TASK_DONE")
             artifacts.finalize("PASS", "fixture complete")
-            log = artifacts.run_dir / "serial_logs" / "serial_COM1_csk.log"
+            log = artifacts.serial_log_path("COM1", "csk")
             self.assertIn("algo ready", log.read_text(encoding="utf-8"))
             self.assertFalse((artifacts.run_dir / "serial_logs" / "serial_COM1_csk.bin").exists())
 
@@ -392,7 +397,7 @@ class FoundationTests(unittest.TestCase):
             manager.start()
             time.sleep(0.05)
             events = manager.since({"COM1": 0})
-            manager.stop()
+            manager.finish("TASK_DONE")
             artifacts.finalize("PASS", "fixture complete")
             self.assertTrue(events)
             self.assertEqual({item.port for item in events}, {"COM1"})
@@ -426,14 +431,14 @@ class FoundationTests(unittest.TestCase):
             manager.start()
             time.sleep(0.35)
             inferred = manager.infer_roles(lambda text: ("upper" if "upper" in text else None, 1.0))
-            manager.stop()
+            manager.finish("TASK_DONE")
             artifacts.finalize("PASS", "fixture complete")
             self.assertGreaterEqual(manager.reconnect_attempts.get("COM1", 0), 1)
             self.assertEqual(inferred["COM1"]["role"], "upper")
 
     def test_observation_mirrors_raw_values_and_tool_judgement(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifacts = TaskArtifacts(Path(directory), "observation", ["case_id", "raw_status", "reviewed_status", "reason", "facts", "evidence"])
+            artifacts = TaskArtifacts(Path(directory), "observation", ["case_id", "raw_status", "reviewed_status", "reason", "facts", "evidence"], layout="v1")
             output = StringIO()
             with redirect_stdout(output):
                 artifacts.emit_observation(
@@ -979,7 +984,7 @@ class FoundationTests(unittest.TestCase):
                     "success_patterns": ["set level 4 ok"], "retries": 1, "timeout_s": 0.1,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "recovery-ack")
+            artifacts = TaskArtifacts(root, "recovery-ack", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports, [
                 [RecoveryEvent("COM9", "csk", 1, "algo ready")],
@@ -1011,7 +1016,7 @@ class FoundationTests(unittest.TestCase):
                     },
                 ],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "recovery-observed-init")
+            artifacts = TaskArtifacts(root, "recovery-observed-init", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             init_event = RecoveryEvent("COM9", "csk", 1, "algo ready")
             manager = RecoveryManager(spec.ports, [
@@ -1045,7 +1050,7 @@ class FoundationTests(unittest.TestCase):
                     "success_patterns": ["set level 4 ok"], "timeout_s": 0.1,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "recovery-invalid-observed-init")
+            artifacts = TaskArtifacts(root, "recovery-invalid-observed-init", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports)
             result = ProfileRecoveryStateMachine(DeviceProfile.load(profile_path), artifacts, manager).run(
@@ -1087,7 +1092,7 @@ class FoundationTests(unittest.TestCase):
                     "timeout_s": 0.05, "evidence_timeout_s": 0.05,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "recovery-evidence")
+            artifacts = TaskArtifacts(root, "recovery-evidence", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports, [
                 [RecoveryEvent("COM9", "csk", 1, "algo ready")],
@@ -1112,7 +1117,7 @@ class FoundationTests(unittest.TestCase):
                     "retries": 1, "timeout_s": 0.01, "evidence_timeout_s": 0.01, "retry_delay_s": 0.01,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "recovery-retry")
+            artifacts = TaskArtifacts(root, "recovery-retry", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports, [[RecoveryEvent("COM9", "csk", 1, "algo ready")], [], [], [], []])
             result = ProfileRecoveryStateMachine(DeviceProfile.load(profile_path), artifacts, manager).run(0.1)
@@ -1138,7 +1143,7 @@ class FoundationTests(unittest.TestCase):
                     "retries": 0,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "recovery-direct-ack")
+            artifacts = TaskArtifacts(root, "recovery-direct-ack", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports, [[RecoveryEvent("COM9", "csk", 1, "algo ready")]])
             sender = ProfileCommandSender(
@@ -1163,7 +1168,7 @@ class FoundationTests(unittest.TestCase):
                     "success_patterns": ["level 4 ok"], "timeout_s": 0.05,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "restart-recovery")
+            artifacts = TaskArtifacts(root, "restart-recovery", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports, [
                 [RecoveryEvent("COM9", "csk", 2, "algo ready")],
@@ -1195,7 +1200,7 @@ class FoundationTests(unittest.TestCase):
                     "success_patterns": ["level 4 ok"], "timeout_s": 0.05,
                 }],
             }), encoding="utf-8")
-            artifacts = TaskArtifacts(root, "restart-cancel")
+            artifacts = TaskArtifacts(root, "restart-cancel", layout="v1")
             spec = ConnectionSpec.from_mapping({"ports": [{"port": "COM9", "baudrate": 115200, "role": "csk"}]})
             manager = RecoveryManager(spec.ports, [
                 [RecoveryEvent("COM9", "csk", 2, "algo ready"), RecoveryEvent("COM9", "csk", 3, "device rebooted")],
@@ -1230,7 +1235,8 @@ class FoundationTests(unittest.TestCase):
 
     def test_scenario_runtime_owns_window_evidence_and_case_record(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifacts = TaskArtifacts(Path(directory), "scenario-runtime", ["case_id", "raw_status", "reviewed_status", "reason", "facts", "evidence"])
+            artifacts = TaskArtifacts(Path(directory), "scenario-runtime")
+            artifacts.freeze_cases([{"case_id": "fixture-case", "scenario": "fixture"}])
             runtime = ScenarioRuntime(artifacts)
             event = SimpleNamespace(
                 timestamp="2026-08-11 12:00:00.000",
@@ -1265,7 +1271,7 @@ class FoundationTests(unittest.TestCase):
             runtime.record_case(CaseResult("fixture-case", "PASS", reason="runtime"))
             summary = artifacts.finalize("PASS", "fixture complete")
             self.assertEqual(summary["status"], "PASS")
-            self.assertIn("serial_logs/serial_COM11_csk.log#1", (artifacts.run_dir / "tool.log").read_text(encoding="utf-8"))
+            self.assertIn("证据=COM11#1", (artifacts.run_dir / "tool.log").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

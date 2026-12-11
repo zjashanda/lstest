@@ -19,10 +19,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 STAMP_RE = re.compile(r"^\d{12}(-\d{2})?$")
-LEDGER_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (DEBUG|INFO|WARN|ERROR) +- \[[A-Z]+\] ")
+LEDGER_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (DEBUG|INFO|WARN|ERROR) - "
+    r"\[(?:SYSTEM|CASE|ACTION|COMMAND|DEVICE|ONLINE|PLAYER|ERROR|RESULT|SUMMARY)\] "
+)
 BARE_MARKER_RE = re.compile(r"^\s{2}\S+\(COM\d+\): [A-Za-z][A-Za-z0-9_]*: ")
 LEGACY_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \[[A-Z]+\]")
-MARK_RE = re.compile(r"\[MARK\]\s+\S+\([^)]*\):\s+([A-Za-z][A-Za-z0-9_]*):")
+MARK_RE = re.compile(r"\[(?:MARK|DEVICE)\]\s+\S+\([^)]*\):\s+([A-Za-z][A-Za-z0-9_]*):")
 CORE_ITEMS = ("tool.log", "cases.csv", "results.csv", "serial_logs")
 
 
@@ -260,7 +263,7 @@ def check_continuous(gate: "Gate", task_dir: Path, run_dir: Path | None) -> None
         text = tool.read_text(encoding="utf-8", errors="replace")
         if "累计" not in text:
             gate.error("NO_CUMULATIVE_LINE", "tool.log 里没有累计行（无法证明承接历史）",
-                       "收尾调用 cumulative.render_line 写入 [TASK] 累计 …")
+                       "收尾调用 cumulative.render_line 写入 [SYSTEM] 累计 …")
 
 
 def check_profile_regression(gate: "Gate", task_dir: Path) -> None:

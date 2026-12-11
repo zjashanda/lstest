@@ -1,0 +1,118 @@
+{
+  "schema": "ark.lstest.ota-profile.v1",
+  "profile_id": "venusws63",
+  "description": "VenusA/WS63 OTA loop ported from otaPartitaForMidea-test_burn.py",
+  "expected_version": "35.03.01.01.45.26.10.04.00.08",
+  "required_roles": ["control", "csk"],
+  "ports": [
+    {
+      "role": "control",
+      "port": "COM23",
+      "baudrate": 115200,
+      "read_only": false,
+      "capabilities": ["power_control"]
+    },
+    {
+      "role": "csk",
+      "port": "COM22",
+      "baudrate": 921600,
+      "read_only": false,
+      "capabilities": ["serial_log", "ota_console", "version", "env"]
+    },
+    {
+      "role": "hisi",
+      "port": "COM21",
+      "baudrate": 921600,
+      "read_only": true,
+      "capabilities": ["serial_log", "assert"]
+    }
+  ],
+  "env_levels": {
+    "pro": "0",
+    "uat": "1",
+    "sit": "2"
+  },
+  "commands": {
+    "power_off": ["uut-switch1.off"],
+    "power_on": ["uut-switch1.on"],
+    "console_enable": ["deviceinfo", "flash.setloglev 4", "console 1", "flash.show"],
+    "version": ["version"],
+    "env_set_prefix": "flash.set.int env@",
+    "reboot": ["reboot"],
+    "flash_show": ["flash.show"],
+    "cleanup": ["flash.clear ota_loop"]
+  },
+  "markers": {
+    "ota_start": {
+      "pattern": "ota_downloader\\] (http.*) len",
+      "roles": ["csk"]
+    },
+    "download_progress": {
+      "pattern": "ota_downloader\\] OTA download progress (\\d+)%",
+      "roles": ["csk"]
+    },
+    "download_done": {
+      "pattern": "(ota download succ)",
+      "roles": ["csk"]
+    },
+    "ota_done": {
+      "pattern": "(OTA update success)",
+      "roles": ["csk"]
+    },
+    "online": {
+      "pattern": "(MSpeech ONLINE)",
+      "roles": ["csk"]
+    },
+    "version": {
+      "pattern": "(?:AP Version|Project Version):\\s*([0-9][0-9A-Za-z._-]*)",
+      "roles": ["csk"]
+    },
+    "boot_reason": {
+      "pattern": "Boot Reason:\\s*(.+)",
+      "roles": ["csk"]
+    },
+    "env": {
+      "pattern": "Env\\s*:\\s*(\\d+)",
+      "roles": ["csk"]
+    },
+    "env_set_done": {
+      "pattern": "(flash set env:. success)",
+      "roles": ["csk"]
+    },
+    "assert": {
+      "pattern": "\\bASSERT\\b",
+      "roles": ["csk", "hisi"]
+    }
+  },
+  "timings": {
+    "boot_wait_s": 15.0,
+    "power_off_hold_s": 15.0,
+    "post_power_on_wait_s": 5.0,
+    "command_gap_s": 0.5,
+    "poll_s": 0.2,
+    "version_timeout_s": 20.0,
+    "version_attempts": 10,
+    "env_timeout_s": 10.0,
+    "env_set_timeout_s": 10.0,
+    "env_attempts": 10,
+    "env_reboot_wait_s": 30.0,
+    "ota_start_timeout_s": 300.0,
+    "round_timeout_s": 900.0,
+    "online_timeout_s": 240.0,
+    "cut_download_min_s": 10.0,
+    "cut_download_max_s": 150.0,
+    "cut_upgrade_min_s": 10.0,
+    "cut_upgrade_max_s": 70.0
+  },
+  "normal_boot_reasons": ["POWER|HWPIN 0x03", "REBOOT 0x60", "POWER (0x0)"],
+  "provenance": {
+    "source_script": "otaPartitaForMidea-test_burn.py",
+    "source_sha256": "118E25C2C1B7D17C186ECF5E0DA2DFC3812FB8500CF2B37BDDA3B914DAF05E0A",
+    "source_reference": "logs/ota-source-20261210/OTA-SOURCE-REFERENCE.md",
+    "historical_runs": [
+      "D:\\zhsh\\workspace\\tasks\\LING-167\\result\\202612101710",
+      "D:\\zhsh\\workspace\\tasks\\LING-167\\result\\202612101740\\T2A",
+      "D:\\zhsh\\workspace\\tasks\\LING-167\\result\\202612101740\\T2B"
+    ]
+  }
+}

@@ -92,9 +92,9 @@ class ContinuousGateTests(unittest.TestCase):
         run = task / "result" / "202611261200"
         (run / "serial_logs").mkdir(parents=True)
         (run / "burn_logs").mkdir()
-        body = "2026-11-26 12:00:00,000 - INFO  - [TASK] 窗口开始\n"
+        body = "2026-11-26 12:00:00,000 - INFO - [SYSTEM] 窗口开始\n"
         if with_line:
-            body += "2026-11-26 12:10:00,000 - INFO  - [TASK] 累计 窗口=3；总时长=44.6h\n"
+            body += "2026-11-26 12:10:00,000 - INFO - [SYSTEM] 累计 窗口=3；总时长=44.6h\n"
         (run / "tool.log").write_text(body, encoding="utf-8")
         (run / "cases.csv").write_text("case_order,case_id\n1,monitor_window\n", encoding="utf-8")
         (run / "results.csv").write_text("case_id,final_status\nmonitor_window,PASS\n", encoding="utf-8")

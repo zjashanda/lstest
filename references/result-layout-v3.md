@@ -1,7 +1,8 @@
 # 结果目录布局 v3（最终结构）
 
-本文件定义 lstest 任务结果目录的 canonical 布局。旧布局（v1/v2）、早期过渡布局
-（`machine/` + `execution_logs/`）和旧 `cloud_run/` **继续可读**，但新任务只写 v3。
+> 历史布局说明：v3 已不是新任务默认，当前默认见 [result-layout-v4.md](result-layout-v4.md)。
+> 本文保留 v3 的读取、迁移与兼容契约；旧布局（v1/v2）、早期过渡布局
+> （`machine/` + `execution_logs/`）和旧 `cloud_run/` **继续可读**。
 
 ```text
 result/<run-id>/
@@ -176,10 +177,10 @@ python -u lstest/scripts/lstest.py result migrate --run-dir <结果目录> --app
 
 ## 8. 生成与兼容
 
-- `EventLogWriter(layout="v3")`（默认）写 `events/events.jsonl` + `evidence/raw/`；
+- `EventLogWriter(layout="v3")` 显式选择 v3 时写 `events/events.jsonl` + `evidence/raw/`；
   `layout="v2"` 保留旧根目录布局，供旧读取方/回归使用。
 - `eventlog build --layout v3|v2`，`eventlog render --layout …`。
-- `TaskArtifacts(structured_events=True)` 默认 v3；`structured_events=False` 保持 v1 四产物，
-  避免历史适配器语义漂移。
+- `TaskArtifacts` 无论 `structured_events` 真假，新任务都默认 v4；需要复现历史目录时必须显式
+  `layout="v3"` 或 `layout="v1"`，不要依赖默认值。
 - 布局只改变路径，不改变 `tool.log` 的行格式、时序和判定；同一份事件在 v2/v3 渲染出的
   `tool.log` 除 raw 路径前缀外逐字节一致。

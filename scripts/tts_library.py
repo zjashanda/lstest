@@ -18,6 +18,7 @@ import json
 import re
 import os
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -238,8 +239,12 @@ def requirement_to_spec(requirement: Mapping[str, Any]) -> tuple[dict[str, Any],
 def _default_runner(argv: Sequence[str]) -> Any:
     """默认 runner：调用 asset-tools；PATH 由 subprocess 自行解析。"""
 
+    command = list(argv)
+    if command and Path(command[0]).suffix.lower() == ".py":
+        command.insert(0, sys.executable)
     return subprocess.run(
-        list(argv), capture_output=True, text=True, check=False, timeout=DEFAULT_TIMEOUT_S,
+        command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, timeout=DEFAULT_TIMEOUT_S,
         stdin=subprocess.DEVNULL, creationflags=_no_window_flags(),
     )
 
@@ -413,9 +418,11 @@ class TtsLibraryAdapter:
 
     def _resolve_dest(self, dest: Any) -> Path:
         candidate = Path(dest) if dest is not None else Path("assets/tts/original")
-        if not candidate.is_absolute():
+        if candidate.is_absolute() or candidate.anchor:
+            resolved = candidate.resolve()
+        else:
             candidate = self.task_dir / candidate
-        resolved = candidate.resolve()
+            resolved = candidate.resolve()
         task_resolved = self.task_dir.resolve()
         if _is_within(resolved, LIBRARY_ROOT.resolve()):
             raise LibraryForbiddenError(

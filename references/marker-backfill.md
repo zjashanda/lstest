@@ -27,12 +27,12 @@ profile 不是一次写完的。真实日志里总有当前 profile 没覆盖的
 
 ### 记录自检证据
 
-至少贴 3 组「原始行 → `[MARK]` 行」对照，证明值是原样、完整的；再贴 1 条反例（同文件里不该命中的行没被命中）。
+至少贴 3 组「原始行 → `[DEVICE]` 行」对照，证明值是原样、完整的；再贴 1 条反例（同文件里不该命中的行没被命中）。
 
 ### 结论写法
 
-- 自检通过：`[TASK] profile 自检 PASS 规则=<n> 版本=<profile sha256>`
-- 不通过：`[TASK] profile 自检 FAIL 原因=<...>`，并停止，不得进入正式测试。
+- 自检通过：`[RESULT] profile 自检 PASS 规则=<n> 版本=<profile sha256>`
+- 不通过：`[RESULT] profile 自检 FAIL 原因=<...>`，并停止，不得进入正式测试。
 
 ## 1. 什么时候做
 
@@ -120,7 +120,7 @@ python -m lstest.scripts.marker_discovery \
 复查结论必须落账，一行：
 
 ```text
-[MARK] 复查 新增=<n> 失效=<n> 未认领=<n>
+[DEVICE] 复查 新增=<n> 失效=<n> 未认领=<n>
 ```
 
 ## 5. 常见错误（都真实发生过）
@@ -140,16 +140,16 @@ python -m lstest.scripts.marker_discovery \
 
 ```text
 raw : [D][evs_event # client] [_client_wakeup_callback:320] wakeup data:{"rlt":[{"keyword":"HELLO HAIER","ncm":-43,"ncmThreshold":-120,...}]}
-MARK: [MARK] board1(COM10): wakeup: {"rlt":[{"keyword":"HELLO HAIER","ncm":-43,"ncmThreshold":-120,...}]}
+[DEVICE] board1(COM10): wakeup: {"rlt":[{"keyword":"HELLO HAIER","ncm":-43,"ncmThreshold":-120,...}]}
 
 raw : [D][evs_event # miniplayer] miniplayer status: PLAYING
-MARK: [MARK] board1(COM10): playStart: PLAYING
+[DEVICE] board1(COM10): playStart: PLAYING
 
 raw : [D][evs_event # miniplayer] miniplayer status: COMPLETE
-MARK: [MARK] board1(COM10): playStop: COMPLETE
+[DEVICE] board1(COM10): playStop: COMPLETE
 
 raw : [D][evs_event # soundplayer] offline_tts_callback, tts: 153
-MARK: [MARK] board1(COM10): playTone: 153
+[DEVICE] board1(COM10): playTone: 153
 ```
 
 ### 反例（长得像，但必须不命中）
@@ -166,8 +166,8 @@ MARK: [MARK] board1(COM10): playTone: 153
 ### 自检结论（写进 tool.log）
 
 ```text
-[TASK] profile 自检 PASS 规则=22 版本=<profile sha256> 正例=4 反例=4
-[TASK] profile 自检 FAIL 原因=<具体哪条规则命中错、哪个值被截断>
+[RESULT] profile 自检 PASS 规则=22 版本=<profile sha256> 正例=4 反例=4
+[RESULT] profile 自检 FAIL 原因=<具体哪条规则命中错、哪个值被截断>
 ```
 
 ### 这一轮踩过的错（后续项目直接避开）
@@ -178,4 +178,4 @@ MARK: [MARK] board1(COM10): playTone: 153
 | `intent` 抓唤醒词 | `intent: HELLO HAIER` | 拆成 `keyword`；`intent` 单独正则，无命中就不写 |
 | `playStart/playStop` 判为固件不支持 | 写了 `markers_absent` | 实际是 `miniplayer status: PLAYING/COMPLETE` |
 | `dl_complete` 截断 + 端口错 | `ota download fin` 出现在 CSK_A | 捕获完整 `download complete`，来源改 HISI_C |
-| `ACTION` 塞判定 | `resp=12 verdict=wake_responded` | ACTION 只留动作；结论进 `[TASK]` |
+| `ACTION` 塞判定 | `resp=12 verdict=wake_responded` | ACTION 只留动作；结论进 `[RESULT]` |

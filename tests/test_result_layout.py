@@ -68,17 +68,26 @@ class LayoutDetectionTests(unittest.TestCase):
             (root / "reports").mkdir()
             self.assertEqual(result_layout.detect_layout(root), "v3")
 
-    def test_canonical_paths_follow_authorized_layout(self) -> None:
+    def test_canonical_paths_follow_v4_layout(self) -> None:
         root = Path("/run")
-        self.assertEqual(result_layout.path(root, "tool_log"), root / "events/tool.log")
+        self.assertEqual(result_layout.path(root, "tool_log"), root / "tool.log")
         self.assertEqual(result_layout.path(root, "events"), root / "events/events.jsonl")
         self.assertEqual(result_layout.path(root, "rounds"), root / "events/rounds.jsonl")
-        self.assertEqual(result_layout.path(root, "serial_dir"), root / "logs/serial")
-        self.assertEqual(result_layout.path(root, "results"), root / "reports/results.csv")
-        self.assertEqual(result_layout.path(root, "validation"), root / "reports/validation.json")
-        self.assertEqual(result_layout.path(root, "raw_dir"), root / "evidence/raw")
-        self.assertEqual(result_layout.path(root, "recorder_dir"), root / "artifacts/recorder")
-        self.assertEqual(result_layout.path(root, "stage_index"), root / "milestones/stage-index.json")
+        self.assertEqual(result_layout.path(root, "serial_dir"), root / "serial_logs")
+        self.assertEqual(result_layout.path(root, "results"), root / "results.csv")
+        self.assertEqual(result_layout.path(root, "raw_dir"), root / "events/raw")
+        self.assertEqual(result_layout.path(root, "task"), root / "task.json")
+        with self.assertRaises(KeyError):
+            result_layout.path(root, "validation")
+        with self.assertRaises(KeyError):
+            result_layout.path(root, "recorder_dir")
+
+    def test_v3_canonical_paths_remain_explicit(self) -> None:
+        root = Path("/run")
+        self.assertEqual(result_layout.path(root, "tool_log", "v3"), root / "events/tool.log")
+        self.assertEqual(result_layout.path(root, "serial_dir", "v3"), root / "logs/serial")
+        self.assertEqual(result_layout.path(root, "results", "v3"), root / "reports/results.csv")
+        self.assertEqual(result_layout.path(root, "raw_dir", "v3"), root / "evidence/raw")
 
     def test_root_allow_list_is_closed(self) -> None:
         self.assertEqual(
@@ -132,17 +141,23 @@ class ResolverTests(unittest.TestCase):
             self.assertEqual(raw.relative_to(root).as_posix(), "evidence/raw/e0001_X.json")
             self.assertIsNone(result_layout.resolve_relative(root, "serial_logs/missing.log#1"))
 
-    def test_normalize_reference_is_idempotent(self) -> None:
-        self.assertEqual(result_layout.normalize_reference("tool.log"), "events/tool.log")
-        self.assertEqual(result_layout.normalize_reference("events.jsonl"), "events/events.jsonl")
-        self.assertEqual(result_layout.normalize_reference("serial_logs/a.log"),
+    def test_normalize_reference_v3_is_idempotent(self) -> None:
+        self.assertEqual(result_layout.normalize_reference("tool.log", "v3"), "events/tool.log")
+        self.assertEqual(result_layout.normalize_reference("events.jsonl", "v3"), "events/events.jsonl")
+        self.assertEqual(result_layout.normalize_reference("serial_logs/a.log", "v3"),
                          "logs/serial/a.log")
-        self.assertEqual(result_layout.normalize_reference("machine/status.json"),
+        self.assertEqual(result_layout.normalize_reference("machine/status.json", "v3"),
                          "reports/status.json")
-        self.assertEqual(result_layout.normalize_reference("reports/validation.json"),
+        self.assertEqual(result_layout.normalize_reference("reports/validation.json", "v3"),
                          "reports/validation.json")
-        self.assertEqual(result_layout.normalize_reference("artifacts/recorder/a.wav"),
+        self.assertEqual(result_layout.normalize_reference("artifacts/recorder/a.wav", "v3"),
                          "artifacts/recorder/a.wav")
+
+    def test_normalize_reference_defaults_to_v4(self) -> None:
+        self.assertEqual(result_layout.normalize_reference("events/tool.log"), "tool.log")
+        self.assertEqual(result_layout.normalize_reference("serial_logs/a.log"), "serial_logs/a.log")
+        self.assertEqual(result_layout.normalize_reference("summary.json"), "reports/summary.json")
+        self.assertEqual(result_layout.normalize_reference("task.json"), "task.json")
 
 
 class AuditTests(unittest.TestCase):
@@ -350,7 +365,7 @@ class ReadmeTests(unittest.TestCase):
     def test_reading_order_and_root_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            path = result_layout.write_readme(root, task_id="T-1")
+            path = result_layout.write_readme(root, task_id="T-1", layout="v3")
             text = path.read_text(encoding="utf-8")
             self.assertTrue(path.is_file())
             order = [text.index(f"`{name}`") for name, _ in result_layout.READING_ORDER]
@@ -362,14 +377,14 @@ class ReadmeTests(unittest.TestCase):
             self.assertIn("manifest.json", text)
             self.assertIn("旧布局", text)
             before = path.read_bytes()
-            result_layout.write_readme(root, task_id="T-1")
+            result_layout.write_readme(root, task_id="T-1", layout="v3")
             self.assertEqual(path.read_bytes(), before)
 
 
 class ValidatorCompatibilityTests(unittest.TestCase):
     def test_v1_run_is_still_valid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            artifacts = TaskArtifacts(Path(tmp), "v1")
+            artifacts = TaskArtifacts(Path(tmp), "v1", layout="v1")
             artifacts.emit("TASK_STARTED", message="开始")
             artifacts.finalize("PASS", "v1")
             self.assertEqual(ToolLogValidator().validate_run(artifacts.run_dir), [])
@@ -383,7 +398,7 @@ class ValidatorCompatibilityTests(unittest.TestCase):
 
     def test_v3_run_is_valid_without_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            artifacts = TaskArtifacts(Path(tmp), "v3", structured_events=True)
+            artifacts = TaskArtifacts(Path(tmp), "v3", structured_events=True, layout="v3")
             artifacts.emit("TASK_STARTED", message="开始")
             artifacts.emit("TASK_END", message="结束", status="PASS",
                            actual={"gate": {"gate_pass": True, "checks": {}}})
@@ -498,9 +513,10 @@ class CliLayoutTests(unittest.TestCase):
 
     def test_schema_exposes_layout_contract(self) -> None:
         schema = eventlog.schema_document()["layout"]
-        self.assertEqual(schema["layout"], "v3")
-        self.assertIn("README.md", schema["root_allowed"]["files"])
-        self.assertIn("events/tool.log", schema["canonical"].values())
+        self.assertEqual(schema["layout"], "v4")
+        self.assertIn("tool.log", schema["root_allowed"]["files"])
+        self.assertIn("tool.log", schema["canonical"].values())
+        self.assertTrue(any("YYYYmmddHHMM" in rule for rule in schema["rules"]))
         self.assertTrue(any("旧布局" in rule for rule in schema["rules"]))
 
 

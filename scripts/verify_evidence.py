@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 MARK_LINE_RE = re.compile(
-    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} - (?:DEBUG|INFO|WARN|ERROR) +- \[MARK\] "
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} - (?:DEBUG|INFO|WARN|ERROR) - \[(?:MARK|DEVICE)\] "
     r"\S+\([^)]*\): ([A-Za-z][A-Za-z0-9_]*): (.*)$")
 TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 

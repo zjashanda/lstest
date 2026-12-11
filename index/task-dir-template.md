@@ -12,26 +12,27 @@ tasks/<task-id>/
   assets/              # 输入附件与材料清单（大文件只登记路径+sha256）
   work/                # 仓库 checkout、临时工作区
   logs/                # 执行日志（后台通道输出、启动器记录）
-  result/              # 结果目录（v3 布局）
+  result/              # 结果目录（v4 运行目录）
   receipts/            # 回执（run.receipt.json、events/、candidates/、evidence-gaps/）
 ```
 
-`result/` 采用 v3：
+`result/` 采用 v4，一次运行一个时间戳目录：
 
 ```text
-result/
-  README.md
-  manifest.json
-  summary.md
-  receipt.json
-  events/events.jsonl
-  events/tool.log
-  logs/
-  reports/
-  artifacts/
-  evidence/
-  milestones/
+result/<YYYYmmddHHMM>/
+  serial_logs/
+  burn_logs/
+  tool.log
+  cases.csv
+  results.csv
+  task.json
+  events/events.jsonl      # 可选
+  events/raw/              # 可选
+  reports/summary.json     # 可选
+  reports/summary.md       # 可选
 ```
+
+`tool.log` 固定 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`；v1/v2/v3 只读兼容。
 
 ## 2. 烧录任务的产物落点（burner）
 

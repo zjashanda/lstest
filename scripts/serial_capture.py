@@ -75,6 +75,7 @@ class SerialManager:
         self.stop_event = threading.Event()
         self.errors: dict[str, str] = {}
         self.cursors: dict[str, int] = {}
+        self.log_paths: dict[str, Path] = {}
         self.reconnect_attempts: dict[str, int] = {}
         self.events: dict[str, deque[SerialEvent]] = {}
         self.event_base: dict[str, int] = {}
@@ -138,7 +139,9 @@ class SerialManager:
         for spec in self.ports:
             # Create the continuous fact source before opening or writing to a
             # device so an early open/write failure still has a stable path.
-            self.artifacts.serial_log_path(spec.port, spec.role, spec.device).touch(exist_ok=True)
+            log_path = self.artifacts.serial_log_path(spec.port, spec.role, spec.device)
+            self.log_paths[spec.port] = log_path
+            log_path.touch(exist_ok=True)
             try:
                 handle = self._open_port(spec)
             except Exception as error:

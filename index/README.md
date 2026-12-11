@@ -34,9 +34,9 @@ lstest/index/manifest.json → lstest/index/index.json → capability → projec
 | `test.stability-soak` | `wf.lstest.stability-soak` | active | 必须声明停止条件 |
 | `test.audio-material` | `wf.lstest.audio-material` | active | 合成只走 lstts |
 | `test.serial-evidence` | `wf.lstest.serial-evidence` | active | events.jsonl 才是真源 |
-| `test.result-orchestration` | `wf.lstest.result-orchestration` | active | v3 根目录白名单 |
+| `test.result-orchestration` | `wf.lstest.result-orchestration` | active | v4 固定六项 + 可选 events/reports |
 | `test.state-coverage` | `wf.lstest.state-coverage` | active | 不按项目名推断能力 |
-| `test.ota-upgrade` | `wf.lstest.ota-upgrade` | **gap** | 只有方法文档，`tools/ota/*.py` 未迁入 |
+| `test.ota-upgrade` | `wf.lstest.ota-upgrade` | active | `scripts/ota.py` + `profiles/venusws63/ota.json`；单轮真机证据由平台任务产出 |
 
 ## 4. 项目与 profile 现状（2026-11-19）
 
@@ -58,9 +58,11 @@ lstest/index/manifest.json → lstest/index/index.json → capability → projec
 
 ## 6. 证据
 
-- 机器真源：`events/events.jsonl`；`events/tool.log` 是渲染物
-- 根目录：`README.md`、`manifest.json`、`summary.md`、`receipt.json` + 六个固定子目录
-- 禁止：`.bin`、`task.log`、`tool_logs`、临时结果文件
+- 机器真源：`events/events.jsonl`；v4 `tool.log` 是脚本动作与设备事实的人读审计
+- v4 运行目录：`serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`；可选 `events/` 与 `reports/`
+- `tool.log` 固定 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`，标签只有十个登记词
+- 禁止：`.bin`、`task.log`、`tool_logs`、`reports/ota_summary.json`、临时结果文件
+- v1/v2/v3 仍可读，读取统一走 `scripts/result_layout.py` resolver
 - 关联：`ark-kb` 条目的 `skill_ref=lstest`、`capability`、`profile`、`workflow`
 
 ## 7. 新增能力的最小步骤
