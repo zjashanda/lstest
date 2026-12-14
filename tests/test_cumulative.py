@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from lstest.scripts import cumulative, finish_gate
+from lstest.scripts import cumulative, finish_gate, result_layout
+from lstest.scripts.core import TaskArtifacts
 
 
 class CumulativeTests(unittest.TestCase):
@@ -96,11 +98,19 @@ class ContinuousGateTests(unittest.TestCase):
         if with_line:
             body += "2026-11-26 12:10:00,000 - INFO - [SYSTEM] 累计 窗口=3；总时长=44.6h\n"
         (run / "tool.log").write_text(body, encoding="utf-8")
-        (run / "cases.csv").write_text("case_order,case_id\n1,monitor_window\n", encoding="utf-8")
-        (run / "results.csv").write_text("case_id,final_status\nmonitor_window,PASS\n", encoding="utf-8")
-        (run / "task.json").write_text(json.dumps({"task": {"task_id": "NOAH-413", "status": "PASS"},
-                                                   "inputs": {"scenario": "ota_continuous_monitor"}}),
-                                       encoding="utf-8")
+        with (run / "cases.csv").open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.CASE_FIELDS)
+            writer.writeheader()
+            writer.writerow({"case_order": "1", "case_id": "monitor_window"})
+        with (run / "results.csv").open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.RESULT_FIELDS)
+            writer.writeheader()
+            writer.writerow({"round": "1", "case_id": "monitor_window", "final_status": "PASS"})
+        result_layout.write_task_manifest(
+            run, task_id="NOAH-413", status="PASS", reason="fixture",
+            started_at="2026-11-26 12:00:00", ended_at="2026-11-26 12:10:00",
+            inputs={"scenario": "ota_continuous_monitor"},
+        )
         (run / "serial_logs" / "a.log").write_text("[2026-11-26T12:00:01] line\n", encoding="utf-8")
         repo = self.root / "repo"
         (repo / "lstest" / "markers").mkdir(parents=True, exist_ok=True)

@@ -16,10 +16,14 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urlsplit, urlunsplit
 
+try:
+    from . import result_layout
+except ImportError:  # pragma: no cover - direct execution fallback
+    import result_layout  # type: ignore
 
-LOG_TAGS = frozenset({
-    "SYSTEM", "CASE", "ACTION", "COMMAND", "DEVICE", "ONLINE", "PLAYER", "ERROR", "RESULT", "SUMMARY",
-})
+# Single source: result audit, eventlog verify, finish_gate and this validator
+# all accept exactly the same tag vocabulary.
+LOG_TAGS = result_layout.V4_TOOL_TAGS
 LEDGER_TAGS = frozenset({
     "TASK", "ENV", "ASSET", "CASES", "CASE", "SERIAL", "CONTROL", "POWER", "BURN",
     "BOOT", "MARK", "WAKE", "ASR", "PLAY", "OTA", "RESULT", "ANOMALY", "GATE",
@@ -688,9 +692,8 @@ class ToolLogValidator:
                 errors.append("缺少标准 v2 产物: " + ", ".join(sorted(missing)))
             errors.extend(self._validate_events_bundle(root))
         elif layout == getattr(result_layout, "LAYOUT_V4_RUN", "v4-run"):
-            required = {"tool.log", "results.csv", "cases.csv", "serial_logs"}
-            optional = {"burn_logs", "task.json", "events", "reports"}
-            unexpected = actual - required - optional - {"STOP"}
+            required = set(result_layout.V4_REQUIRED)
+            unexpected = actual - set(result_layout.V4_RUN_ALLOWED)
             if unexpected:
                 errors.append("存在非标准产物: " + ", ".join(sorted(unexpected)))
             missing = required - actual
@@ -722,7 +725,7 @@ class ToolLogValidator:
                     errors.append(
                         f"task.json task_id={task_id} 与任务目录名 {task_dir_name} 不一致")
         elif layout == result_layout.LAYOUT_V4:
-            required = {"tool.log", "results.csv", "cases.csv", "serial_logs", "burn_logs", "task.json"}
+            required = set(result_layout.V4_REQUIRED)
             runs = [name for name in actual if re.fullmatch(r"\d{12}(-\d{2})?", name)]
             extra = actual - set(runs) - {"STOP"}
             if extra:
@@ -735,6 +738,9 @@ class ToolLogValidator:
                 missing = required - inner
                 if missing:
                     errors.append(f"{name}: 缺少标准部件 " + ", ".join(sorted(missing)))
+                unexpected = inner - set(result_layout.V4_RUN_ALLOWED)
+                if unexpected:
+                    errors.append(f"{name}: 存在非标准产物 " + ", ".join(sorted(unexpected)))
                 tool = run_root / "tool.log"
                 if tool.is_file():
                     errors.extend(self.validate_path(tool))

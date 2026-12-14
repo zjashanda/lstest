@@ -178,6 +178,8 @@ python -u lstest/scripts/lstest.py audio scan --direction Render --json
 python -u lstest/scripts/lstest.py eventlog build --legacy <旧平铺日志> --out-dir <新结果目录> --meta <任务上下文.json> --markers <设备marker表.json> [--state-extension <状态扩展.json>]
 python -u lstest/scripts/lstest.py eventlog verify --run-dir <结果目录> [--check-files] [--state-extension <状态扩展.json>] [--strict-states]
 python -u lstest/scripts/lstest.py result audit --run-dir <结果目录>
+python -m lstest.scripts.finish_gate --task-dir <任务目录> --run <运行目录名> --repo-root <repos> --write
+python -u lstest/scripts/lstest.py result audit --run-dir <结果目录>   # gate.json 写入后复验
 python -u lstest/scripts/lstest.py result migrate --run-dir <结果目录> [--apply]
 python -u lstest/scripts/lstest.py state list [--category wake] [--json]
 python -u lstest/scripts/lstest.py state check --extension <状态扩展.json>

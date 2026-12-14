@@ -51,9 +51,15 @@ ROOT_FILES_V4: tuple[str, ...] = ("tool.log", "cases.csv", "results.csv", "task.
 ROOT_DIRS_V4: tuple[str, ...] = ("serial_logs", "burn_logs")
 ROOT_ALLOWED_V4: tuple[str, ...] = ROOT_FILES_V4 + ROOT_DIRS_V4
 RUN_CORE: frozenset[str] = frozenset({"tool.log", "cases.csv", "results.csv", "serial_logs"})
-V4_REQUIRED: frozenset[str] = frozenset({
-    "tool.log", "cases.csv", "results.csv", "serial_logs", "burn_logs", "task.json",
-})
+V4_REQUIRED_ORDER: tuple[str, ...] = ROOT_FILES_V4 + ROOT_DIRS_V4
+V4_REQUIRED: frozenset[str] = frozenset(V4_REQUIRED_ORDER)
+V4_GATE = "gate.json"
+V4_OPTIONAL: frozenset[str] = frozenset({"STOP", "events", "reports"})
+# v4 run-root allow-list: six fixed artifacts + final gate + control/event bundles.
+# Every reader (result audit, eventlog verify, finish_gate, verify_evidence,
+# ToolLogValidator) must use this single set instead of keeping its own copy.
+V4_RUN_ALLOWED: frozenset[str] = V4_REQUIRED | V4_OPTIONAL | {V4_GATE}
+V4_UPLOAD_REQUIRED: tuple[str, ...] = V4_REQUIRED_ORDER + (V4_GATE,)
 V4_TOOL_TAGS: frozenset[str] = frozenset({
     "SYSTEM", "CASE", "ACTION", "COMMAND", "DEVICE", "ONLINE", "PLAYER",
     "ERROR", "RESULT", "SUMMARY",
@@ -393,7 +399,9 @@ def detect_layout(run_dir: Path | str) -> str:
     actual = {item.name for item in root.iterdir()}
     if not actual:
         return LAYOUT_V3
-    if RUN_CORE <= actual or ("task.json" in actual and "tool.log" in actual):
+    # v4-run is identified by task.json or burn_logs, not by the four core
+    # items alone: v1 runs also have tool.log/cases.csv/results.csv/serial_logs.
+    if "task.json" in actual or ("burn_logs" in actual and "tool.log" in actual):
         return LAYOUT_V4_RUN
     for name in actual:
         if re.fullmatch(r"\d{12}(-\d{2})?", name):
@@ -421,7 +429,7 @@ def audit(run_dir: Path | str) -> dict[str, Any]:
     layout = detect_layout(root)
     actual = sorted(item.name for item in root.iterdir()) if root.is_dir() else []
     if layout == LAYOUT_V4_RUN:
-        allowed = set(ROOT_ALLOWED_V4) | {"STOP", "events", "reports"}
+        allowed = set(V4_RUN_ALLOWED)
     elif layout == LAYOUT_V4:
         allowed = set()
         for name in actual:
@@ -454,7 +462,7 @@ def audit(run_dir: Path | str) -> dict[str, Any]:
                if (found := resolve(root, key)) is not None}
     missing: list[str] = []
     if layout == LAYOUT_V4_RUN:
-        for name in sorted(V4_REQUIRED):
+        for name in V4_REQUIRED_ORDER:
             if name not in actual:
                 missing.append(name)
         _audit_v4_semantics(root, violations)
@@ -548,7 +556,7 @@ def _audit_v4_semantics(root: Path, violations: list[dict[str, str]]) -> None:
         except (OSError, csv.Error) as error:
             add("results.csv", f"无法读取: {error}")
         else:
-            valid = {"PASS", "EXPECTED", "WARN", "FAIL", "ERROR", "BLOCKED", "TIMEOUT", "ABORTED", "SKIPPED"}
+            valid = TaskArtifacts.FINAL_STATUSES
             if not result_rows:
                 add("results.csv", "至少需要一条用例终态；空表不能签发")
             for index, row in enumerate(result_rows, start=2):
@@ -881,7 +889,8 @@ def verify_task_manifest(run_dir: Path | str) -> list[dict[str, str]]:
 def _manifest_layout(root: Path) -> str:
     """Return the layout name stored inside a run-level ``task.json``."""
     actual = {item.name for item in root.iterdir()} if root.is_dir() else set()
-    if RUN_CORE <= actual or root.parent.name == "result" or root.name == "result":
+    if ("task.json" in actual or ("burn_logs" in actual and "tool.log" in actual)
+            or root.parent.name == "result" or root.name == "result"):
         return LAYOUT_V4_RUN
     return LAYOUT_V4
 

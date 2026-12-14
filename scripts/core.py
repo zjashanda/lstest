@@ -29,7 +29,7 @@ except ImportError:  # direct execution fallback
 
 BEIJING = timezone(timedelta(hours=8))
 TASK_SCHEMA = result_layout.TASK_SCHEMA
-RESULT_LAYOUT = result_layout.ROOT_ALLOWED_V4
+RESULT_LAYOUT = result_layout.V4_RUN_ALLOWED
 STICKY_FATAL_MARKERS = {
     "PANIC", "CRASH", "ASSERT", "WATCHDOG_RESET", "UNEXPECTED_REBOOT",
     "DATA_CORRUPTION", "SERIAL_LOSS", "TOOL_EXCEPTION",
@@ -394,6 +394,12 @@ class TaskArtifacts:
         "case_contract", "source_file", "source_sha256", "random_seed",
         "profile_version", "profile_sha256",
     )
+    #: Terminal case statuses accepted in ``results.csv``.  Kept next to the
+    #: fixed CSV fields so result audit, finalize() and readers share one set.
+    FINAL_STATUSES = frozenset({
+        "PASS", "EXPECTED", "WARN", "FAIL", "ERROR", "BLOCKED", "TIMEOUT",
+        "ABORTED", "SKIPPED",
+    })
 
     def __init__(
         self,
@@ -1963,10 +1969,7 @@ class TaskArtifacts:
         statuses = list(case_statuses.values())
         planned = int(self._planned_case_count or self._frozen_case_count or len(self._frozen_case_ids))
         expected_ids = list(dict.fromkeys(self._frozen_case_ids))
-        valid_statuses = {
-            "PASS", "EXPECTED", "WARN", "FAIL", "ERROR", "BLOCKED", "TIMEOUT",
-            "ABORTED", "SKIPPED",
-        }
+        valid_statuses = self.FINAL_STATUSES
         checks: dict[str, bool] = {
             "cases_ledger_present": self.cases_path.is_file() and bool(expected_ids),
             "results_ledger_present": self.results_path.is_file() and completed_rows > 0,

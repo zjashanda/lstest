@@ -28,12 +28,15 @@ print(json.dumps({"run_dir": str(arts_dir)}))
 
 def run_child(root: Path, slug: str, env_run_dir: str | None) -> dict:
     env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env.pop(longrun.RUN_DIR_ENV, None)
     if env_run_dir:
         env[longrun.RUN_DIR_ENV] = env_run_dir
     proc = subprocess.run(
         [sys.executable, "-c", CHILD, str(root), slug],
-        capture_output=True, text=True, env=env, timeout=120, cwd=str(REPO_ROOT),
+        capture_output=True, encoding="utf-8", errors="replace", env=env,
+        timeout=120, cwd=str(REPO_ROOT),
     )
     if proc.returncode != 0:
         raise AssertionError(f"child failed rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}")

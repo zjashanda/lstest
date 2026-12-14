@@ -21,12 +21,17 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+try:
+    from . import result_layout
+except ImportError:  # pragma: no cover - direct execution fallback
+    import result_layout  # type: ignore
+
 MARK_LINE_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} - (?:DEBUG|INFO|WARN|ERROR) - \[(?:MARK|DEVICE)\] "
     r"\S+\([^)]*\): ([A-Za-z][A-Za-z0-9_]*): (.*)$")
 TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
-REQUIRED = ("tool.log", "cases.csv", "results.csv", "serial_logs", "gate.json")
+REQUIRED = result_layout.V4_UPLOAD_REQUIRED
 
 
 def sha256_file(path: Path) -> str:
@@ -93,9 +98,14 @@ def check_markers_in_serial(run_dir: Path) -> list[str]:
         # 汇总行（flush_markers 产出）不是原始值，跳过逐字比对
         if value.startswith("共 ") or "条；" in value:
             continue
-        # display 字段渲染成 k=v, k=v 时逐个值比对
-        candidates = [part.split("=", 1)[-1].strip() for part in value.split(",")] or [value]
-        if not any(cand and cand in haystack for cand in candidates):
+        # display 字段渲染成 k=v, k=v 时逐个值比对；只有全部片段都是 k=v
+        # 才按多值拆分，避免把含逗号的单个值误拆后放宽校验。
+        parts = [part.strip() for part in value.split(",") if part.strip()]
+        if len(parts) > 1 and all("=" in part for part in parts):
+            candidates = [part.split("=", 1)[1].strip() for part in parts]
+        else:
+            candidates = [value]
+        if not candidates or not all(cand and cand in haystack for cand in candidates):
             missing.append(f"{match.group(2)}: {value[:40]}")
     if missing:
         problems.append(f"{len(missing)} 条标记值在串口原文中找不到（例: {missing[0]}）")

@@ -467,9 +467,11 @@ class CoverageAndCliTests(unittest.TestCase):
         python = sys.executable
         root = Path(__file__).resolve().parents[1]
         env = {"PYTHONPATH": str(root)}
+        env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+        base_env = {**__import__("os").environ, **env}
         listed = subprocess.run(
             [python, "-m", "lstest.scripts.states", "list", "--category", "wake", "--json"],
-            capture_output=True, text=True, env={**__import__("os").environ, **env}, check=False,
+            capture_output=True, encoding="utf-8", errors="replace", env=base_env, check=False,
         )
         self.assertEqual(listed.returncode, 0, listed.stderr)
         payload = json.loads(listed.stdout)
@@ -477,7 +479,7 @@ class CoverageAndCliTests(unittest.TestCase):
 
         checked = subprocess.run(
             [python, "-m", "lstest.scripts.states", "check", "--extension", str(SMOKE_EXTENSION)],
-            capture_output=True, text=True, env={**__import__("os").environ, **env}, check=False,
+            capture_output=True, encoding="utf-8", errors="replace", env=base_env, check=False,
         )
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(json.loads(checked.stdout)["status"], "PASS")
@@ -487,7 +489,7 @@ class CoverageAndCliTests(unittest.TestCase):
             inventory.write_text(json.dumps(self.inventory()), encoding="utf-8")
             covered = subprocess.run(
                 [python, "-m", "lstest.scripts.states", "coverage", "--inventory", str(inventory)],
-                capture_output=True, text=True, env={**__import__("os").environ, **env}, check=False,
+                capture_output=True, encoding="utf-8", errors="replace", env=base_env, check=False,
             )
             self.assertEqual(covered.returncode, 0, covered.stderr)
             self.assertEqual(json.loads(covered.stdout)["schema"], states.COVERAGE_SCHEMA)
@@ -503,7 +505,7 @@ class CoverageAndCliTests(unittest.TestCase):
                 [python, "-m", "lstest.scripts.states", "profile-coverage",
                  "--extension", str(FIXTURES / "profile_a_offline.extension.json"),
                  "--events", str(events)],
-                capture_output=True, text=True, env={**__import__("os").environ, **env}, check=False,
+                capture_output=True, encoding="utf-8", errors="replace", env=base_env, check=False,
             )
             self.assertEqual(profile_cov.returncode, 0, profile_cov.stderr)
             payload = json.loads(profile_cov.stdout)

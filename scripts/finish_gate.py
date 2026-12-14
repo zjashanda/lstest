@@ -18,15 +18,17 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+try:
+    from . import result_layout
+except ImportError:  # pragma: no cover - direct execution fallback
+    import result_layout  # type: ignore
+
 STAMP_RE = re.compile(r"^\d{12}(-\d{2})?$")
-LEDGER_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (DEBUG|INFO|WARN|ERROR) - "
-    r"\[(?:SYSTEM|CASE|ACTION|COMMAND|DEVICE|ONLINE|PLAYER|ERROR|RESULT|SUMMARY)\] "
-)
+LEDGER_RE = result_layout.V4_TOOL_LINE_RE
 BARE_MARKER_RE = re.compile(r"^\s{2}\S+\(COM\d+\): [A-Za-z][A-Za-z0-9_]*: ")
 LEGACY_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \[[A-Z]+\]")
 MARK_RE = re.compile(r"\[(?:MARK|DEVICE)\]\s+\S+\([^)]*\):\s+([A-Za-z][A-Za-z0-9_]*):")
-CORE_ITEMS = ("tool.log", "cases.csv", "results.csv", "serial_logs")
+CORE_ITEMS = result_layout.V4_REQUIRED_ORDER
 
 
 class Gate:
@@ -109,13 +111,24 @@ def check_run_items(gate: Gate, run_dir: Path) -> None:
     missing = [name for name in CORE_ITEMS if name not in actual]
     if missing:
         gate.error("MISSING_ITEMS", f"运行目录缺六项中的: {', '.join(missing)}", "补齐后重新收尾")
-    allowed = set(CORE_ITEMS) | {
-        "burn_logs", "task.json", "STOP", "events", "reports", "gate.json",
-    }
+    allowed = set(result_layout.V4_RUN_ALLOWED)
     unexpected = actual - allowed
     if unexpected:
         gate.error("EXTRA_ITEMS", f"运行目录存在非标准产物: {', '.join(sorted(unexpected))}",
                    "artifacts/ 等自定义目录必须移出运行目录")
+
+
+def check_semantics(gate: Gate, run_dir: Path) -> None:
+    """Reuse result_layout.audit so the gate cannot pass what result audit rejects."""
+    report = result_layout.audit(run_dir)
+    for item in report["violations"]:
+        if item.get("reason") == "UNCLASSIFIED":
+            continue  # check_run_items already reports EXTRA_ITEMS
+        gate.error(
+            "FORMAT",
+            f"{item['name']}: {item.get('suggestion') or item.get('reason')}",
+            "按 v4 产物合同修正",
+        )
 
 
 def check_tool_log(gate: Gate, run_dir: Path) -> None:
@@ -369,6 +382,7 @@ def run_gate(task_dir: Path, run_dir: Path | None = None, repo_root: Path | None
     target = run_dir or latest
     if target is not None:
         check_run_items(gate, target)
+        check_semantics(gate, target)
         check_tool_log(gate, target)
         check_task_json(gate, task_dir, target)
         check_marker_codes(gate, target, known_marker_codes(repo, task_dir))

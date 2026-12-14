@@ -10,12 +10,19 @@ result/
    ├─ tool.log              # 脚本动作与标记流水账
    ├─ cases.csv             # 动作前冻结的用例
    ├─ results.csv           # 每用例一行终态
-   └─ task.json             # lstest.task.v1：身份、结论、产物 sha256
+   ├─ task.json             # lstest.task.v1：身份、结论、产物 sha256
+   └─ gate.json             # 可选：finish_gate --write 的最终收尾结论
 ```
 
 ## 固定规则
 
 - 六项是固定核心；一次运行一个时间戳目录，重跑不覆盖。
+- `gate.json` 是收尾门禁产物，不是第七项核心：运行中可以没有；上传证据前必须有，
+  且写入后必须重跑 `result audit` 仍通过（证明门禁与审计用同一套白名单）。
+- v4 根目录白名单只有六个固定项 + `gate.json` + `STOP`/`events/`/`reports/`。
+  所有读取方（`result audit`、`eventlog verify`、`finish_gate`、`verify_evidence`、
+  `ToolLogValidator`）必须复用 `scripts/result_layout.py` 的 `V4_RUN_ALLOWED` /
+  `V4_REQUIRED`，禁止各自维护副本。
 - `tool.log` 只能由 `lstest` 渲染，格式固定为：
   `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG] 正文 [k=v ...]`。
 - `LEVEL` 只能是 `INFO/WARN/ERROR/DEBUG`，原样大写，不补齐空格；标签只能是
@@ -49,6 +56,10 @@ reports/summary.md      # 人类摘要
 ```powershell
 python -u lstest/scripts/lstest.py result audit --run-dir <run>
 python -u lstest/scripts/lstest.py eventlog verify --run-dir <run> --check-files
+python -m lstest.scripts.finish_gate --task-dir <task> --run <run> --repo-root <repos> --write
+python -u lstest/scripts/lstest.py result audit --run-dir <run>   # gate 写入后复验
 ```
 
-读取方统一走 `scripts/result_layout.py` 的 resolver。v1/v2/v3 仍可读，但新任务只写 v4。
+顺序固定为 `result audit -> eventlog verify -> finish_gate --write -> result audit`；
+最后一步不是重复劳动，而是验收「门禁产物不会被审计判成越界」。读取方统一走
+`scripts/result_layout.py` 的 resolver。v1/v2/v3 仍可读，但新任务只写 v4。

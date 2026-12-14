@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -334,9 +335,13 @@ class CliTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         return subprocess.run(
             [sys.executable, str(SCRIPTS / "tts_library_cli.py"), *args],
-            capture_output=True, text=True, timeout=60, check=False,
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=60, check=False, env=env,
         )
 
     def test_spec_without_lstts_core(self) -> None:

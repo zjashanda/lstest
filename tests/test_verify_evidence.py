@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from lstest.scripts import finish_gate, verify_evidence
+from lstest.scripts import finish_gate, result_layout, verify_evidence
+from lstest.scripts.core import TaskArtifacts
 
 
 def build(root: Path, *, gate_ok: bool = True, task_id: str = "NOAH-999",
@@ -19,10 +21,20 @@ def build(root: Path, *, gate_ok: bool = True, task_id: str = "NOAH-999",
         "2026-11-26 10:00:00,000 - INFO - [SYSTEM] start\n"
         "2026-11-26 10:00:01,000 - INFO - [DEVICE] csk(COM4): intent: hello haier\n",
         encoding="utf-8")
-    (run / "cases.csv").write_text("case_order,case_id\n1,G1\n", encoding="utf-8")
-    (run / "results.csv").write_text("case_id,final_status\nG1,PASS\n", encoding="utf-8")
-    (run / "task.json").write_text(json.dumps({"task": {"task_id": task_id, "status": "PASS"}}), encoding="utf-8")
+    with (run / "cases.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.CASE_FIELDS)
+        writer.writeheader()
+        writer.writerow({"case_order": "1", "case_id": "G1"})
+    with (run / "results.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.RESULT_FIELDS)
+        writer.writeheader()
+        writer.writerow({"round": "1", "case_id": "G1", "final_status": "PASS"})
     (run / "serial_logs" / "a.log").write_text(serial_text, encoding="utf-8")
+    result_layout.write_task_manifest(
+        run, task_id=task_id, status="PASS", reason="fixture",
+        started_at="2026-11-26 10:00:00", ended_at="2026-11-26 10:00:02",
+        inputs={"mode": "ota", "rounds": 1}, summary={"status": "PASS"},
+    )
     if extra_file:
         (run / "extra.txt").write_text("x", encoding="utf-8")
     repo = root / "repo"
