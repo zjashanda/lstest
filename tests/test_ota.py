@@ -33,6 +33,7 @@ from lstest.scripts.timeline import ToolLogValidator
 
 REPO = Path(__file__).resolve().parents[1]
 PROFILE = REPO / "profiles" / "venusws63" / "ota.json"
+T2B_PROFILE = REPO / "profiles" / "venusws63" / "ota-t2b.json"
 
 
 def event(line: str, role: str = "csk", port: str = "COM22", cursor: int = 1) -> SerialEvent:
@@ -74,6 +75,17 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(OtaBlocked):
                 run_ota(PROFILE, hardware=True, rounds=2, result_root=Path(tmp) / "result")
+
+    def test_t2b_profile_uses_only_t2b_ports_and_same_ota_contract(self):
+        profile = load_ota_profile(T2B_PROFILE)
+        ports = {item.role: item.port for item in resolve_ports(profile)}
+        self.assertEqual(profile.profile_id, "venusws63-t2b")
+        self.assertEqual(ports, {"control": "COM8", "csk": "COM5", "hisi": "COM3"})
+        base = load_ota_profile(PROFILE)
+        self.assertEqual(profile.expected_version, base.expected_version)
+        self.assertEqual(profile.env_levels, base.env_levels)
+        self.assertEqual(profile.command("cleanup"), base.command("cleanup"))
+        self.assertEqual(dict(profile.markers), dict(base.markers))
 
 
 class MarkerScopeTests(unittest.TestCase):

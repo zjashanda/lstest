@@ -253,10 +253,10 @@ class AdapterTests(unittest.TestCase):
             "status": "active",
         }, create_file=True)
         result = adapter.fetch(self.spec)
-        expected_root = self.task / "assets" / "tts" / "original"
+        expected_root = (self.task / "assets" / "tts" / "original").resolve()
         path = Path(result["audio_path"])
         self.assertTrue(path.is_file())
-        self.assertTrue(path.is_relative_to(expected_root))
+        self.assertTrue(path.resolve().is_relative_to(expected_root))
         self.assertEqual(path.parent.name, "tts-0123456789abcdef")
         self.assertEqual(path.stat().st_nlink, 1)  # 复制，不是硬链接
         self.assertEqual(self.calls(), ["fetch"])
