@@ -299,6 +299,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--playback-device-key")
         command.add_argument("--capture-device-key")
         command.add_argument("--result-root", type=Path, default=Path("result"))
+        command.add_argument("--task-id", default="lstest_basic_smoke")
         command.add_argument("--hardware", action="store_true", help="允许打开串口和播放设备")
         command.add_argument(
             "--device-snapshot", type=Path,
@@ -594,7 +595,12 @@ def main(argv: list[str] | None = None) -> int:
                 payload["device_snapshot"] = snapshot_block
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
-        summary = run_smoke(connection, args.profile, hardware=args.hardware)
+        summary = run_smoke(
+            connection,
+            args.profile,
+            hardware=args.hardware,
+            task_id=getattr(args, "task_id", "lstest_basic_smoke"),
+        )
         if snapshot_block is not None:
             print(json.dumps({"status": summary.get("status"), "device_snapshot": snapshot_block}, ensure_ascii=False, indent=2))
         return 0 if summary["status"] in {"PASS", "WARN"} else 2

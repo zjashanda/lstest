@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .core import ConnectionSpec, DeviceRuntime, TaskArtifacts
+    from .core import CaseResult, ConnectionSpec, DeviceRuntime, TaskArtifacts
     from .playback import PlaybackBackend
     from .profile import DeviceProfile, ProfileError
     from .serial_capture import SerialManager
     from .shell import ProfileRecoveryStateMachine
 except ImportError:  # direct execution fallback
-    from core import ConnectionSpec, DeviceRuntime, TaskArtifacts
+    from core import CaseResult, ConnectionSpec, DeviceRuntime, TaskArtifacts
     from playback import PlaybackBackend
     from profile import DeviceProfile, ProfileError
     from serial_capture import SerialManager
@@ -51,8 +51,14 @@ def collect_initialization_evidence(
     return matched
 
 
-def run_smoke(connection: ConnectionSpec, profile_path: Path, *, hardware: bool = False) -> dict[str, Any]:
-    artifacts = TaskArtifacts(connection.result_root, "lstest_basic_smoke", ["case_id", "raw_status", "reviewed_status", "reason", "facts", "evidence"])
+def run_smoke(
+    connection: ConnectionSpec,
+    profile_path: Path,
+    *,
+    hardware: bool = False,
+    task_id: str = "lstest_basic_smoke",
+) -> dict[str, Any]:
+    artifacts = TaskArtifacts(connection.result_root, task_id)
     artifacts.configure({"connection": connection.to_dict(), "profile_path": str(profile_path), "hardware": hardware})
     status = "PASS"
     reason = "dry-run preflight complete"
@@ -63,7 +69,11 @@ def run_smoke(connection: ConnectionSpec, profile_path: Path, *, hardware: bool 
         artifacts.configure_health_policy(profile.health_policy)
         # Generic smoke has no business corpus, but it must still create the
         # immutable case ledger before probing hardware or sending commands.
-        artifacts.freeze_cases([], profile_version=profile.schema_version, profile_sha256=profile.sha256)
+        artifacts.freeze_cases(
+            [{"case_id": "SMOKE", "scenario": "initialization_smoke"}],
+            profile_version=profile.schema_version,
+            profile_sha256=profile.sha256,
+        )
         artifacts.set_capability("profile", "PASS", "profile loaded", profile_id=profile.profile_id, profile_sha256=profile.sha256)
         capture = SerialManager(connection.ports, artifacts)
         player = PlaybackBackend(artifacts, connection.playback_device_key)
@@ -127,7 +137,14 @@ def run_smoke(connection: ConnectionSpec, profile_path: Path, *, hardware: bool 
         status, reason = "FAIL", str(error)
     finally:
         if capture is not None:
-            capture.stop()
+            capture.finish("TASK_DONE")
         if runtime is not None:
             runtime.close()
+    artifacts.record_case(CaseResult(
+        case_id="SMOKE",
+        raw_status=status,
+        reviewed_status=status,
+        reason=reason,
+        facts={"scenario": "initialization_smoke"},
+    ))
     return artifacts.finalize(status, reason)
