@@ -199,12 +199,28 @@ def run(args: argparse.Namespace) -> int:
             rows.append({"case_id": case_id, "ok": ok, "checks": checks, "sid": sid})
             _log(f"[{'PASS' if ok else 'FAIL'}] {case_id} -> {chosen.asr if chosen else ''!r} {checks}")
             time.sleep(args.case_gap_s)
+    except BaseException as error:
+        try:
+            arts.finalize("BLOCKED", f"{type(error).__name__}: {error}")
+        except Exception:
+            pass
+        raise
     finally:
         manager.finish("TASK_DONE")
 
     passed = sum(1 for row in rows if row["ok"])
-    status = "PASS" if passed == len(rows) else "FAIL"
-    print(json.dumps({"status": status, "passed": passed, "total": len(rows), "run_dir": str(arts.run_dir), "cases": rows}, ensure_ascii=False, indent=2))
+    if not rows:
+        status = "BLOCKED"
+        reason = "no case executed"
+    elif passed == len(rows):
+        status = "PASS"
+        reason = f"vocab {passed}/{len(rows)}"
+    else:
+        status = "FAIL"
+        failed_ids = ",".join(row["case_id"] for row in rows if not row["ok"])
+        reason = f"vocab {passed}/{len(rows)} failed={failed_ids}"
+    summary = arts.finalize(status, reason)
+    print(json.dumps({"status": status, "final_status": summary.get("status"), "passed": passed, "total": len(rows), "run_dir": str(arts.run_dir), "cases": rows}, ensure_ascii=False, indent=2))
     return 0 if status == "PASS" else 2
 
 
