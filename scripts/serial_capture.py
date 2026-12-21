@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import codecs
 import threading
 import time
 from collections import deque
@@ -46,6 +47,24 @@ HEARTBEAT_INTERVAL_S = 30.0
 OPEN_TIMEOUT_S = 8.0
 
 
+class LineDecoder:
+    """Incremental UTF-8 decoder so multi-byte characters split across reads survive.
+
+    Decoding each read chunk on its own turns a split Chinese character into
+    ``U+FFFD`` (seen as ``关��纱帘`` on the Dooya bench).  Keeping decoder
+    state per port preserves the tail bytes until the next read arrives.
+    """
+
+    def __init__(self) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def decode(self, chunk: bytes) -> str:
+        return self._decoder.decode(chunk)
+
+    def reset(self) -> None:
+        self._decoder.reset()
+
+
 @dataclass(frozen=True)
 class SerialEvent:
     port: str
@@ -71,6 +90,7 @@ class SerialManager:
         self.session = session
         self.task_id = session.task_id if session is not None else artifacts.task_id
         self.handles: dict[str, Any] = {}
+        self.line_decoders: dict[str, LineDecoder] = {}
         self.threads: list[threading.Thread] = []
         self.stop_event = threading.Event()
         self.errors: dict[str, str] = {}
@@ -166,6 +186,7 @@ class SerialManager:
     def _reader(self, spec: PortSpec) -> None:
         role = spec.role or "unknown"
         path = self.artifacts.serial_log_path(spec.port, role, spec.device)
+        decoder = self.line_decoders.setdefault(spec.port, LineDecoder())
         try:
             with path.open("a", encoding="utf-8") as log:
                 while not self.stop_event.is_set():
@@ -181,11 +202,16 @@ class SerialManager:
                             raise
                         time.sleep(0.2)
                         self.handles[spec.port] = self._open_port(spec)
+                        decoder = LineDecoder()
+                        self.line_decoders[spec.port] = decoder
                         continue
                     if not raw:
                         self.idle_polls[spec.port] = self.idle_polls.get(spec.port, 0) + 1
                         continue
-                    text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                    text = decoder.decode(raw).rstrip("\r\n")
+                    if not text:
+                        self.idle_polls[spec.port] = self.idle_polls.get(spec.port, 0) + 1
+                        continue
                     self.cursors[spec.port] += 1
                     timestamp = now_log()
                     event = SerialEvent(spec.port, role, self.cursors[spec.port], timestamp, time.monotonic(), text)

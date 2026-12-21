@@ -10,7 +10,9 @@ script:
 
 * serial capture can split one JSON object across lines, so callers flatten the
   capture first and pass complete JSON objects to the profile;
-* ``is_last`` is unreliable on this firmware, so the last ``iat`` text wins;
+* ``is_last`` is unreliable on this firmware and a trailing partial (e.g.
+  ``停``) can arrive after the complete sentence, so the longest clean
+  ``iat`` text wins;
 * a fragment without ``sid`` belongs to the most recent non-empty ``sid``;
 * text may be split as ``打开窗帘\\n。``, so expected text matching is
   whitespace-insensitive.
@@ -78,7 +80,15 @@ class VoiceSession:
 
     @property
     def asr(self) -> str:
-        return normalize_text(self.iat[-1]) if self.iat else ""
+        if not self.iat:
+            return ""
+        clean = [text for text in self.iat if "\ufffd" not in text]
+        pool = clean or self.iat
+        best = max(
+            enumerate(pool),
+            key=lambda item: (len(normalize_text(item[1])), item[0]),
+        )[1]
+        return normalize_text(best)
 
     def matched(self, expected: str) -> bool:
         wanted = normalize_text(expected)

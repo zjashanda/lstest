@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from lstest.scripts.profile import DeviceProfile, RawLogRecord
-from lstest.scripts.session_link import SessionIndex, flatten_serial, iter_json_objects
+from lstest.scripts.session_link import SessionIndex, VoiceSession, flatten_serial, iter_json_objects
 
 PROFILE_DIR = Path(__file__).resolve().parents[1] / "profiles" / "dooya-arcs-voice"
 
@@ -75,6 +75,14 @@ class DooyaProfileTest(unittest.TestCase):
             self.assertEqual(len(data), by_name[case["audio"]]["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), by_name[case["audio"]]["sha256"])
 
+
+    def test_asr_ignores_trailing_partial_and_replacement_char(self) -> None:
+        trailing = VoiceSession(sid="s1", iat=["停止", "停止布帘", "停止布帘", "停止布帘。", "停"])
+        self.assertEqual(trailing.asr, "停止布帘。")
+        corrupted = VoiceSession(sid="s2", iat=["关", "关闭", "关闭纱帘", "关\ufffd\ufffd纱帘。"])
+        self.assertEqual(corrupted.asr, "关闭纱帘")
+        only_bad = VoiceSession(sid="s3", iat=["关\ufffd\ufffd纱帘。"])
+        self.assertEqual(only_bad.asr, "关\ufffd\ufffd纱帘。")
 
 if __name__ == "__main__":
     unittest.main()
