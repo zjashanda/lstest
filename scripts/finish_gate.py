@@ -279,12 +279,31 @@ def check_cases_results(gate: Gate, run_dir: Path) -> None:
                   "results.csv 每用例必须一行")
 
 
+def _serial_required(run_dir: Path) -> bool:
+    """任务显式声明 serial_required=false 时，允许无设备任务按 N/A 收尾。"""
+    manifest = run_dir / "task.json"
+    if not manifest.is_file():
+        return True
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), dict) else {}
+    value = inputs.get("serial_required", payload.get("serial_required"))
+    return value is not False
+
+
 def check_serial(gate: Gate, run_dir: Path) -> None:
     folder = run_dir / "serial_logs"
     if not folder.is_dir():
         return
     logs = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".log"]
     if not logs:
+        if not _serial_required(run_dir):
+            gate.warn("SERIAL_NOT_APPLICABLE",
+                      "task.json 声明 serial_required=false，serial_logs/ 为空按 N/A 处理",
+                      "只有无设备动作的任务才能关闭该开关")
+            return
         gate.error("NO_SERIAL_LOG", "serial_logs/ 里没有 .log", "确认串口被正确打开并落盘")
         return
     empty = [p.name for p in logs if p.stat().st_size == 0]

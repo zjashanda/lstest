@@ -83,6 +83,26 @@ class FinishGateTests(unittest.TestCase):
         report = self.gate(task)
         self.assertTrue(report["ok"], report["errors"])
 
+    def test_serial_not_applicable_passes_when_declared(self):
+        task = build_task(self.root)
+        run = task / "result" / "202611251200"
+        (run / "serial_logs" / "a.log").unlink()
+        (run / "task.json").write_text(json.dumps({
+            "task": {"task_id": "NOAH-999", "status": "PASS"},
+            "inputs": {"mode": "conformance", "rounds": 1, "serial_required": False},
+        }), encoding="utf-8")
+        report = self.gate(task)
+        codes = {e["code"] for e in report["errors"]}
+        self.assertNotIn("NO_SERIAL_LOG", codes, report["errors"])
+        self.assertIn("SERIAL_NOT_APPLICABLE", {w["code"] for w in report["warnings"]})
+
+    def test_serial_required_by_default_still_fails(self):
+        task = build_task(self.root)
+        run = task / "result" / "202611251200"
+        (run / "serial_logs" / "a.log").unlink()
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("NO_SERIAL_LOG", codes)
+
     def test_gate_json_is_an_allowed_run_artifact(self):
         task = build_task(self.root)
         (task / "result" / "202611251200" / "gate.json").write_text(
