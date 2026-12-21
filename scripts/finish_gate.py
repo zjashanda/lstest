@@ -236,6 +236,15 @@ def check_task_json(gate: Gate, task_dir: Path, run_dir: Path) -> None:
         gate.error("BAD_TASK_JSON", "task.json 不是合法 JSON", "检查写入逻辑")
         return
     task = payload.get("task") or {}
+    status = str(task.get("status") or "").strip()
+    ended_at = str(task.get("ended_at") or "").strip()
+    if status.lower() == "running":
+        gate.error("TASK_NOT_FINALIZED",
+                   f"task.json 仍是 running（ended_at={ended_at or '-'}）：任务没有收尾",
+                   "任务结束必须调用 lstest finish/finalize，写入最终 status 与 ended_at")
+    elif status and not ended_at:
+        gate.error("TASK_NOT_FINALIZED", "task.json 有结论但缺少 task.ended_at",
+                   "finalize 时写入结束时间，gate 以此确认收尾")
     task_id = str(task.get("task_id") or "")
     if not task_id:
         gate.error("NO_TASK_ID", "task.json 缺少 task.task_id", "写入任务编号")

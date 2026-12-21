@@ -83,12 +83,22 @@ class FinishGateTests(unittest.TestCase):
         report = self.gate(task)
         self.assertTrue(report["ok"], report["errors"])
 
+    def test_unfinalized_task_fails(self):
+        task = build_task(self.root)
+        run = task / "result" / "202611251200"
+        payload = json.loads((run / "task.json").read_text(encoding="utf-8"))
+        payload["task"]["status"] = "running"
+        payload["task"]["ended_at"] = None
+        (run / "task.json").write_text(json.dumps(payload), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_NOT_FINALIZED", codes)
+
     def test_serial_not_applicable_passes_when_declared(self):
         task = build_task(self.root)
         run = task / "result" / "202611251200"
         (run / "serial_logs" / "a.log").unlink()
         (run / "task.json").write_text(json.dumps({
-            "task": {"task_id": "NOAH-999", "status": "PASS"},
+            "task": {"task_id": "NOAH-999", "status": "PASS", "ended_at": "2026-11-25 12:00:02"},
             "inputs": {"mode": "conformance", "rounds": 1, "serial_required": False},
         }), encoding="utf-8")
         report = self.gate(task)
@@ -124,7 +134,7 @@ class FinishGateTests(unittest.TestCase):
     def test_single_round_ota_does_not_require_cumulative(self):
         task = build_task(self.root)
         (task / "result" / "202611251200" / "task.json").write_text(json.dumps({
-            "task": {"task_id": "NOAH-999", "status": "PASS"},
+            "task": {"task_id": "NOAH-999", "status": "PASS", "ended_at": "2026-11-25 12:00:02"},
             "inputs": {"mode": "ota", "scenario": "ota", "rounds": 1},
         }), encoding="utf-8")
         codes = {e["code"] for e in self.gate(task)["errors"]}
@@ -133,7 +143,7 @@ class FinishGateTests(unittest.TestCase):
     def test_continuous_ota_still_requires_cumulative(self):
         task = build_task(self.root)
         (task / "result" / "202611251200" / "task.json").write_text(json.dumps({
-            "task": {"task_id": "NOAH-999", "status": "PASS"},
+            "task": {"task_id": "NOAH-999", "status": "PASS", "ended_at": "2026-11-25 12:00:02"},
             "inputs": {"mode": "ota_continuous_monitor", "rounds": 1},
         }), encoding="utf-8")
         codes = {e["code"] for e in self.gate(task)["errors"]}
