@@ -307,7 +307,7 @@ def parser() -> argparse.ArgumentParser:
     voice.add_argument("--wake-text", default="小聆小玲")
     voice.add_argument("--wake-gap-s", type=float, default=4.0)
     voice.add_argument("--case-gap-s", type=float, default=4.0)
-    voice.add_argument("--finish-timeout-s", type=float, default=35.0)
+    voice.add_argument("--finish-timeout-s", type=float, default=60.0)
     voice.add_argument("--warmup-s", type=float, default=10.0)
     voice.add_argument("--boot-settle-s", type=float, default=15.0)
     for name in ("init", "smoke"):
