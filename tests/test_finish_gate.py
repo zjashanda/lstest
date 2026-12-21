@@ -11,22 +11,36 @@ from lstest.scripts.core import TaskArtifacts
 
 
 def build_task(root: Path, *, task_id: str = "NOAH-999", marker: str = "intent",
-               bare: bool = False, extra_dir: str = "", status: str = "PASS") -> Path:
+               bare: bool = False, extra_dir: str = "", status: str = "PASS",
+               audio: bool = False, managed_playback: bool = False,
+               custom_play: bool = False, local_player: bool = False,
+               work_script: str = "", no_case: bool = False,
+               no_device: bool = False) -> Path:
     task = root / "NOAH-999"
     run = task / "result" / "202611251200"
     (run / "serial_logs").mkdir(parents=True)
     (run / "burn_logs").mkdir()
-    lines = [
-        "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
-        f"2026-11-25 12:00:01,000 - INFO - [DEVICE] csk(COM4): {marker}: hello",
-    ]
+    lines = ["2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999"]
+    if not no_case:
+        lines.append(
+            "2026-11-25 12:00:00,500 - INFO - [CASE] 1/1 START 场景=voice 文本=hello case_id=G1")
+    if not no_device:
+        lines.append(f"2026-11-25 12:00:01,000 - INFO - [DEVICE] csk(COM4): {marker}: hello")
     if bare:
         lines.append("  csk(COM4): intent: hello")
+    if managed_playback:
+        lines.extend([
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: 打开窗帘，文件=cmd.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: 打开窗帘，文件=cmd.wav，结果=PASS，主机播放耗时=1000ms",
+            "2026-11-25 12:00:03,100 - INFO - [PLAYER] PLAYER: PLAYING",
+        ])
+    if custom_play:
+        lines.append("2026-11-25 12:00:02,000 - INFO - [ACTION] play cmd.wav case=G1")
     (run / "tool.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     with (run / "cases.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.CASE_FIELDS)
         writer.writeheader()
-        writer.writerow({"case_order": "1", "case_id": "G1"})
+        writer.writerow({"case_order": "1", "case_id": "G1", "audio_file": "cmd.wav" if audio else ""})
     with (run / "results.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.RESULT_FIELDS)
         writer.writeheader()
@@ -40,6 +54,11 @@ def build_task(root: Path, *, task_id: str = "NOAH-999", marker: str = "intent",
     )
     if extra_dir:
         (task / "result" / extra_dir).mkdir()
+    if local_player or work_script:
+        work = task / "work"
+        work.mkdir(exist_ok=True)
+        source = ("import winsound\n" if local_player else "") + work_script
+        (work / "run.py").write_text(source, encoding="utf-8")
     return task
 
 
@@ -131,6 +150,221 @@ class FinishGateTests(unittest.TestCase):
         (task / "result" / "202611251200" / "serial_logs" / "a.log").write_text("", encoding="utf-8")
         codes = {e["code"] for e in self.gate(task)["errors"]}
         self.assertIn("SERIAL_ALL_EMPTY", codes)
+
+    def test_custom_playback_without_lstest_runtime_fails(self):
+        task = build_task(self.root, audio=True, custom_play=True)
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("PLAYBACK_BYPASSED", codes)
+        self.assertIn("PLAYBACK_ACTION_UNMANAGED", codes)
+
+    def test_managed_playback_passes(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        report = self.gate(task)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertNotIn("PLAYER_EVIDENCE_MISSING", {w["code"] for w in report["warnings"]})
+
+    def test_voice_log_without_case_markers_fails(self):
+        task = build_task(self.root, audio=True, managed_playback=True, no_case=True)
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("CASE_MARKERS_MISSING", codes)
+
+    def test_voice_log_without_device_timeline_fails(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        text = tool.read_text(encoding="utf-8")
+        kept = [line for line in text.splitlines()
+                if "[DEVICE]" not in line and "[PLAYER]" not in line]
+        tool.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("DEVICE_TIMELINE_MISSING", codes)
+
+    def test_results_batched_at_end_fail(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/1 START 场景=voice 文本=hello case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: hello，文件=cmd.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: hello，文件=cmd.wav，结果=PASS",
+            "2026-11-25 12:00:03,100 - INFO - [DEVICE] csk(COM4): intent: hello",
+            "2026-11-25 12:02:00,000 - INFO - [RESULT] 本轮=PASS，原因=asr=hello",
+            "2026-11-25 12:02:00,010 - INFO - [RESULT] 本轮=PASS，原因=asr=hello",
+        ]) + "\n", encoding="utf-8")
+        report = self.gate(task)
+        codes = {e["code"] for e in report["errors"]}
+        self.assertIn("RESULT_UNATTRIBUTED", codes)
+        self.assertIn("RESULT_BATCHED", {w["code"] for w in report["warnings"]})
+
+    def test_result_outside_case_window_fails(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/2 START 场景=voice 文本=a case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: a，文件=a.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: a，文件=a.wav，结果=PASS",
+            "2026-11-25 12:00:04,000 - INFO - [DEVICE] csk(COM4): intent: a",
+            "2026-11-25 12:00:30,000 - INFO - [CASE] 2/2 START 场景=voice 文本=b case_id=G2",
+            "2026-11-25 12:00:31,000 - INFO - [DEVICE] csk(COM4): intent: b",
+            "2026-11-25 12:01:00,000 - INFO - [RESULT] 本轮=PASS，原因=asr=a",
+            "2026-11-25 12:01:00,500 - INFO - [RESULT] 本轮=PASS，原因=asr=b",
+        ]) + "\n", encoding="utf-8")
+        report = self.gate(task)
+        codes = {e["code"] for e in report["errors"]}
+        self.assertIn("RESULT_OUTSIDE_CASE", codes)
+
+    def test_result_order_must_follow_case_order(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/2 START 场景=voice 文本=a case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: a，文件=a.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: a，文件=a.wav，结果=PASS",
+            "2026-11-25 12:00:04,000 - INFO - [DEVICE] csk(COM4): intent: a",
+            "2026-11-25 12:00:10,000 - INFO - [CASE] 2/2 START 场景=voice 文本=b case_id=G2",
+            "2026-11-25 12:00:11,000 - INFO - [DEVICE] csk(COM4): intent: b",
+            "2026-11-25 12:00:12,000 - INFO - [RESULT] 本轮=PASS case_id=G2",
+            "2026-11-25 12:00:13,000 - INFO - [RESULT] 本轮=PASS case_id=G1",
+        ]) + "\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("RESULT_ORDER_INVALID", codes)
+
+    def test_result_must_cite_evidence_in_its_window(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/1 START 场景=voice 文本=a case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: a，文件=a.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: a，文件=a.wav，结果=PASS",
+            "2026-11-25 12:00:04,000 - INFO - [DEVICE] csk(COM4): intent: a fid=aaaa",
+            "2026-11-25 12:00:05,000 - INFO - [RESULT] 本轮=PASS fid=bbbb",
+        ]) + "\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("RESULT_UNATTRIBUTED", codes)
+
+    def test_valid_windowed_timeline_passes(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/1 START 场景=voice 文本=a case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: a，文件=a.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: a，文件=a.wav，结果=PASS",
+            "2026-11-25 12:00:04,000 - INFO - [DEVICE] csk(COM4): intent: a fid=aaaa",
+            "2026-11-25 12:00:05,000 - INFO - [RESULT] 本轮=PASS fid=aaaa",
+            "2026-11-25 12:02:00,000 - INFO - [RESULT] 任务结束: final=PASS，gate=PASS",
+        ]) + "\n", encoding="utf-8")
+        result_layout.write_task_manifest(
+            tool.parent, task_id="NOAH-999", status="PASS", reason="fixture",
+            started_at="2026-11-25 12:00:00", ended_at="2026-11-25 12:02:00",
+            inputs={"mode": "ota", "rounds": 1}, summary={"status": "PASS"},
+        )
+        report = self.gate(task)
+        self.assertTrue(report["ok"], report["errors"])
+
+    def test_single_case_task_finished_result_is_not_batched(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/1 START 场景=voice 文本=hello case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: hello，文件=cmd.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: hello，文件=cmd.wav，结果=PASS",
+            "2026-11-25 12:00:03,100 - INFO - [DEVICE] csk(COM4): intent: hello",
+            "2026-11-25 12:00:04,000 - INFO - [RESULT] 本轮=PASS，原因=asr=hello",
+            "2026-11-25 12:02:00,000 - INFO - [RESULT] 任务结束: final=PASS，gate=PASS",
+        ]) + "\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertNotIn("RESULT_BATCHED", codes)
+
+    def test_pasted_noah697_log_shape_fails(self):
+        task = build_task(self.root, audio=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-12-21 15:34:54,313 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-12-21 15:35:00,323 - INFO - [ACTION] play cmd_open_all.wav case=open_all",
+            "2026-12-21 15:35:15,233 - INFO - [ACTION] play cmd_close_all.wav case=close_all",
+            "2026-12-21 15:38:14,876 - INFO - [RESULT] 本轮=PASS，原因=asr='打开窗帘。'",
+            "2026-12-21 15:38:14,879 - INFO - [RESULT] 本轮=PASS，原因=asr='关闭窗帘。'",
+            "2026-12-21 15:38:14,895 - INFO - [RESULT] 任务结束: final=PASS，gate=PASS",
+        ]) + "\n", encoding="utf-8")
+        report = self.gate(task)
+        codes = {e["code"] for e in report["errors"]}
+        for code in ("CASE_MARKERS_MISSING", "DEVICE_TIMELINE_MISSING",
+                     "PLAYBACK_BYPASSED", "PLAYBACK_ACTION_UNMANAGED"):
+            self.assertIn(code, codes)
+        self.assertIn("RESULT_BATCHED", {w["code"] for w in report["warnings"]})
+
+    def test_task_local_player_script_fails(self):
+        task = build_task(self.root, local_player=True)
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_PLAYER", codes)
+
+    def test_task_local_serial_script_fails(self):
+        task = build_task(self.root, work_script=(
+            "import serial\nserial.Serial('/dev/ttyACM0', 921600)\n"))
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_SERIAL", codes)
+
+    def test_work_subdir_powershell_burn_is_blocked(self):
+        task = build_task(self.root)
+        sub = task / "work" / "sub"
+        sub.mkdir(parents=True)
+        (sub / "run.ps1").write_text("& BurnTool.exe -p COM3\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_BURN", codes)
+
+    def test_lstest_named_script_is_not_exempt(self):
+        task = build_task(self.root)
+        (task / "mylstest_run.py").write_text(
+            "import serial\nserial.Serial('/dev/ttyACM0', 921600)\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_SERIAL", codes)
+
+    def test_adapters_serial_code_still_allowed(self):
+        task = build_task(self.root)
+        adapters = task / "adapters" / "demo"
+        adapters.mkdir(parents=True)
+        (adapters / "reader.py").write_text(
+            "import serial\nserial.Serial('/dev/ttyACM0', 921600)\n", encoding="utf-8")
+        report = self.gate(task)
+        self.assertTrue(report["ok"], report["errors"])
+
+    def test_task_local_burn_script_fails(self):
+        task = build_task(self.root, work_script=(
+            "import subprocess\nsubprocess.run(['cskburn', '-C', 'arcs'])\n"))
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_BURN", codes)
+
+    def test_task_local_runtime_script_fails(self):
+        task = build_task(self.root, work_script=(
+            "import subprocess\n"
+            "subprocess.run('pip install --target /tmp/lsttslib lstts-core', shell=True)\n"))
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_RUNTIME", codes)
+
+    def test_task_local_result_format_fails(self):
+        task = build_task(self.root, work_script=(
+            "open('interaction_results.json', 'w').write('{}')\n"))
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_RESULT_FORMAT", codes)
+
+    def test_task_local_tts_script_fails(self):
+        task = build_task(self.root, work_script=(
+            "from lstts_core.client import request_audio\n"))
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("TASK_LOCAL_TTS", codes)
+
+    def test_project_adapter_may_open_serial(self):
+        task = build_task(self.root)
+        adapter = task / "adapters"
+        adapter.mkdir()
+        (adapter / "port.py").write_text(
+            "import serial\nserial.Serial('/dev/ttyACM0', 921600)\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertNotIn("TASK_LOCAL_SERIAL", codes)
 
     def test_longrun_running_warns(self):
         task = build_task(self.root)

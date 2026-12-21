@@ -12,15 +12,16 @@ from lstest.scripts.core import TaskArtifacts
 
 def build(root: Path, *, gate_ok: bool = True, task_id: str = "NOAH-999",
           serial_text: str = "[2026-11-26T10:00:01+08:00] COM4 A #1 keyword:hello haier\n",
+          tool_text: str = (
+              "2026-11-26 10:00:00,000 - INFO - [SYSTEM] start\n"
+              "2026-11-26 10:00:01,000 - INFO - [DEVICE] csk(COM4): intent: hello haier\n"
+          ),
           extra_file: bool = False) -> tuple[Path, Path]:
     task = root / "NOAH-999"
     run = task / "result" / "202611261000"
     (run / "serial_logs").mkdir(parents=True)
     (run / "burn_logs").mkdir()
-    (run / "tool.log").write_text(
-        "2026-11-26 10:00:00,000 - INFO - [SYSTEM] start\n"
-        "2026-11-26 10:00:01,000 - INFO - [DEVICE] csk(COM4): intent: hello haier\n",
-        encoding="utf-8")
+    (run / "tool.log").write_text(tool_text, encoding="utf-8")
     with (run / "cases.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=TaskArtifacts.CASE_FIELDS)
         writer.writeheader()
@@ -96,6 +97,30 @@ class VerifyEvidenceTests(unittest.TestCase):
     def test_missing_case_result_fails(self):
         task, run = build(self.root)
         (run / "results.csv").write_text("case_id,final_status\n", encoding="utf-8")
+        report = verify_evidence.verify(run, task)
+        self.assertFalse(report["ok"])
+
+    def test_marker_evidence_suffix_is_not_compared_as_value(self):
+        task, run = build(
+            self.root,
+            serial_text="[2026-11-26T10:00:01+08:00] COM4 A #1 Boot Reason: POWER (0x0)\n",
+            tool_text=(
+                "2026-11-26 10:00:00,000 - INFO - [SYSTEM] start\n"
+                "2026-11-26 10:00:01,000 - INFO - [DEVICE] csk(COM4): intent: POWER (0x0) \u8bc1\u636e=COM4#1\n"
+            ),
+        )
+        report = verify_evidence.verify(run, task)
+        self.assertTrue(report["ok"], report["problems"])
+
+    def test_marker_value_still_fails_without_matching_serial_text(self):
+        task, run = build(
+            self.root,
+            serial_text="[2026-11-26T10:00:01+08:00] COM4 A #1 Boot Reason: AON (0x1)\n",
+            tool_text=(
+                "2026-11-26 10:00:00,000 - INFO - [SYSTEM] start\n"
+                "2026-11-26 10:00:01,000 - INFO - [DEVICE] csk(COM4): intent: POWER (0x0) \u8bc1\u636e=COM4#1\n"
+            ),
+        )
         report = verify_evidence.verify(run, task)
         self.assertFalse(report["ok"])
 

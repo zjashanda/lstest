@@ -644,6 +644,11 @@ class OtaRunner:
             if run_dir.parent.name == "result":
                 return run_dir.parent.parent.name
             return run_dir.name
+        result_root = getattr(self.config, "result_root", None)
+        if result_root is not None:
+            root = Path(result_root)
+            if root.name == "result":
+                return root.parent.name
         return f"lstest_ota_{self.profile.profile_id}"
 
     def _new_artifacts(self, task_id: str) -> TaskArtifacts:

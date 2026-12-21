@@ -20,7 +20,11 @@ description: 面向新设备项目的通用测试验证与压测框架，提供�
 ## 框架边界
 
 - 框架只定义测试流程类别、时间戳、标签、结果产物、关联/计数和轮末判定；不内置项目 marker、正则、捕获字段、端口、命令、业务值或默认展示字段。
+- **正式播报只能走 lstest 托管链路**：`ScenarioRuntime.audio_play()` / `PlaybackBackend` / `playback.py`。禁止在任务目录自写播放器或自写播放循环；`lstest.py audio play` 只用于设备探测和调试，不能作为正式用例证据。托管播报必须在 `tool.log` 产生 `[ACTION] 主机播放开始` 与 `[ACTION] 主机播放结束`，设备侧有 marker 时用 `record_player_marker()` 落 `[PLAYER]`。`finish_gate` 会对 `audio_file` 用例检查托管播报，并对任务目录里的 `winsound/playsound/sounddevice/pygame.mixer/aplay/paplay/ffplay` 直接报 `TASK_LOCAL_PLAYER`。
 - 烧录仍由 burner 执行，lstest 只负责测试、验证和证据账本；任务固件包内带有烧录工具时，项目适配必须优先使用包内工具，其次使用任务 material 中明确声明的工具，最后才使用 burner 公共 OSS 工具。最终使用工具的 asset id、版本和 SHA-256 必须进入烧录 receipt，禁止静默替换。
+- **执行入口必须单一**：串口走 `ScenarioRuntime`/`SerialSession`，烧录走 burner `burn.py`，合成走 `lstest tts`，运行时走平台 `ark-python`，结果走 `TaskArtifacts`。规则清单位于 `contracts/execution-entry-policy.v1.json`，`finish_gate` 与 `task_guard` 共用；覆盖 `.py/.ps1/.sh/.bat/.cmd` 和 `work/` 递归。`adapters/` 是唯一允许直接开串口的层，但它只能提交 `RawLogRecord`。完整对照见 [references/execution-entry-contract.md](references/execution-entry-contract.md)。
+- **工具日志必须按用例窗口归属证据**：每个播报用例先有 `[CASE] n/N START … case_id=…`，设备事实以 `[DEVICE]/[PLAYER]/[ONLINE]` 按主机时间穿插，每条 `[RESULT]` 落在自己 `[CASE]` 的时间窗内，引用的 `fid/seq/marker` 必须在同一窗口出现。缺 `[CASE]` 报 `CASE_MARKERS_MISSING`，无设备事件报 `DEVICE_TIMELINE_MISSING`，窗口外报 `RESULT_OUTSIDE_CASE`，无主结果报 `RESULT_UNATTRIBUTED`，顺序错乱报 `RESULT_ORDER_INVALID`，均不得判 PASS。`RESULT_BATCHED` 只作 warn。
+- **任务开始时先过 `task_guard`**：`python -m lstest.scripts.task_guard --task-dir <任务目录>`（`ark-node task check` 会自动调用）检查 `task.json` 的 `execution_framework=lstest`、`plan.md` 是否存在，并扫描已有 `work/` 脚本；发现自写串口/烧录/运行时/结果/TTS/播放实现直接失败，不要等到收尾才发现。
 - profile 的 `presentation_capture` 是唯一展示值。`tool.log` 只显示 `KEY: 原始捕获值`，不显示正则、规则 ID、捕获字段名、内部关联 ID 或绝对路径。
 - 播放器原始 marker 必须原样显示。`state_class` 仅供去重、窗口和耗时计算，绝不能改写显示文本。
 - 每个活动 case 中到达的事实都立即按顺序显示，包括播报前与异常后；每轮只有一次 `[RESULT]`。必需而缺失的事实在轮末以空值行补齐。
@@ -191,6 +195,7 @@ python -u lstest/scripts/lstest.py state coverage --inventory <状态盘点.json
 - [references/profile-driven-log-discovery.md](references/profile-driven-log-discovery.md)
 - [references/profile-driven-migration.md](references/profile-driven-migration.md)
 - [references/profile-schema.md](references/profile-schema.md)
+- [references/playback-contract.md](references/playback-contract.md)
 - [references/marker-backfill.md](references/marker-backfill.md)
 - [references/architecture-v5.md](references/architecture-v5.md)
 - [references/scenario-api.md](references/scenario-api.md)

@@ -80,7 +80,7 @@ class ProfileTests(unittest.TestCase):
         profile = load_ota_profile(T2B_PROFILE)
         ports = {item.role: item.port for item in resolve_ports(profile)}
         self.assertEqual(profile.profile_id, "venusws63-t2b")
-        self.assertEqual(ports, {"control": "COM8", "csk": "COM5", "hisi": "COM3"})
+        self.assertEqual(ports, {"control": "COM13", "csk": "COM10", "hisi": "COM9"})
         base = load_ota_profile(PROFILE)
         self.assertEqual(profile.expected_version, base.expected_version)
         self.assertEqual(profile.env_levels, base.env_levels)

@@ -15,6 +15,7 @@ import csv
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -29,6 +30,81 @@ BARE_MARKER_RE = re.compile(r"^\s{2}\S+\(COM\d+\): [A-Za-z][A-Za-z0-9_]*: ")
 LEGACY_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \[[A-Z]+\]")
 MARK_RE = re.compile(r"\[(?:MARK|DEVICE)\]\s+\S+\([^)]*\):\s+([A-Za-z][A-Za-z0-9_]*):")
 CORE_ITEMS = result_layout.V4_REQUIRED_ORDER
+PLAYBACK_START = "主机播放开始"
+PLAYBACK_END = "主机播放结束"
+PLAYBACK_ACTION_RE = re.compile(r"\[ACTION\]\s+(?:play|playback|audio_play|播报)\b", re.IGNORECASE)
+TAG_RE = re.compile(r"\[(CASE|ACTION|RESULT|SUMMARY|DEVICE|PLAYER|ONLINE)\]")
+CASE_ID_RE = re.compile(r"\[CASE\].*?\bcase_id=([^\s]+)")
+RESULT_CASE_ID_RE = re.compile(r"\[RESULT\].*?\bcase_id=([^\s]+)")
+EVIDENCE_REF_RE = re.compile(r"\b(?:fid|seq|marker)=([A-Za-z0-9_:.\-]+)")
+TIMESTAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})")
+LOCAL_PLAYER_TOKENS = (
+    "winsound", "playsound", "sounddevice", "simpleaudio", "pygame.mixer",
+    "aplay", "paplay", "ffplay",
+)
+
+POLICY_FILENAME = "execution-entry-policy.v1.json"
+POLICY_RELDIR = Path("contracts")
+
+# 策略文件缺失时的兜底。正常执行以
+# ``repos/lstest/contracts/execution-entry-policy.v1.json`` 为准；
+# 新增入口只改策略，不改本文件。
+BUILTIN_SCAN = {
+    "suffixes": [".py", ".ps1", ".sh", ".bat", ".cmd"],
+    "roots": ["", "scripts", "work"],
+    "exclude_dirs": [
+        "adapters", "result", "logs", "receipts", ".git", "__pycache__",
+        ".venv", "venv", "site-packages", "pyload",
+    ],
+}
+BUILTIN_RULES = (
+    ("TASK_LOCAL_SERIAL", "error",
+     ("serial.Serial(", "serial.serial_for_url(", "stty -F", "cat /dev/tty", "termios."),
+     "串口采集必须走 lstest ScenarioRuntime/SerialSession；任务脚本只编排，不直接开串口"),
+    ("TASK_LOCAL_BURN", "error",
+     ("cskburn", "BurnTool", "Uart_Burn_Tool", "burn_tool"),
+     "烧录必须走 repos/burner 的 burn.py 或 lstest 烧录场景；任务脚本不得直接调烧录工具"),
+    ("TASK_LOCAL_RUNTIME", "error",
+     ("pip install", "--target /tmp", "--target=/tmp", "/tmp/lsttslib", "PYTHONPATH=/tmp"),
+     "执行必须用平台统一运行时 ark-python；任务里不得 pip --target 或临时 PYTHONPATH"),
+    ("TASK_LOCAL_RESULT_FORMAT", "error",
+     ('open("tool.log', "open('tool.log", "write_tool_log(", "append_tool_jsonl(",
+      "interaction_results.json", "cases.json", '"results.json"'),
+     "六项产物只能由 TaskArtifacts/v4 生成；不得自建 results/cases JSON 或手写 tool.log"),
+    ("TASK_LOCAL_TTS", "error",
+     ("lstts_core", "edge_tts", "edge-tts"),
+     "合成必须走 lstest tts / audio_synthesis；任务脚本不得直连 lstts_core 或 edge-tts"),
+    ("TASK_LOCAL_PLAYER", "error",
+     LOCAL_PLAYER_TOKENS,
+     "删除自写播放器，改用 lstest.scripts.playback.PlaybackBackend 或 ScenarioRuntime.audio_play"),
+)
+
+
+def load_execution_policy(repo_root: Path | None = None) -> dict[str, Any]:
+    """Load the entry policy; fall back to the built-in six rules."""
+    candidates: list[Path] = []
+    if repo_root:
+        candidates.append(Path(repo_root) / "lstest" / POLICY_RELDIR / POLICY_FILENAME)
+    candidates.append(Path(__file__).resolve().parent.parent / POLICY_RELDIR / POLICY_FILENAME)
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("rules"):
+            payload["_source"] = str(path)
+            return payload
+    return {
+        "schema": "ark.lstest-execution-entry-policy.v1",
+        "version": "builtin",
+        "scan": BUILTIN_SCAN,
+        "rules": [
+            {"code": code, "severity": severity, "patterns": list(patterns), "fix": fix}
+            for code, severity, patterns, fix in BUILTIN_RULES
+        ],
+    }
 
 
 class Gate:
@@ -216,6 +292,294 @@ def check_serial(gate: Gate, run_dir: Path) -> None:
         gate.error("SERIAL_ALL_EMPTY", "所有串口日志都是空的", "检查串口连接与波特率")
 
 
+def check_playback_contract(gate: Gate, run_dir: Path) -> None:
+    """正式播报必须由 lstest 的 PlaybackBackend 托管。
+
+    ``ScenarioRuntime.audio_play()`` 会写 ``[ACTION] 主机播放开始/结束``。
+    任务内自写的 play 循环即使调用了 lstest 的 CLI，也不会产生这两行，
+    不能用同一个结果目录冒充正式播报证据。
+    """
+    cases = run_dir / "cases.csv"
+    tool = run_dir / "tool.log"
+    if not cases.is_file() or not tool.is_file():
+        return
+    try:
+        rows = list(csv.DictReader(cases.read_text(encoding="utf-8-sig").splitlines()))
+    except (OSError, ValueError):
+        return
+    audio_cases = [row for row in rows if str(row.get("audio_file") or "").strip()]
+    if not audio_cases:
+        return
+    lines = tool.read_text(encoding="utf-8", errors="replace").splitlines()
+    managed_start = sum(1 for line in lines if "[ACTION]" in line and PLAYBACK_START in line)
+    managed_end = sum(1 for line in lines if "[ACTION]" in line and PLAYBACK_END in line)
+    unmanaged = [
+        index + 1 for index, line in enumerate(lines)
+        if PLAYBACK_ACTION_RE.search(line) and PLAYBACK_START not in line and PLAYBACK_END not in line
+    ]
+    if not managed_start:
+        gate.error(
+            "PLAYBACK_BYPASSED",
+            f"{len(audio_cases)} 个用例声明了 audio_file，但 tool.log 没有 lstest 主机播放记录（{PLAYBACK_START}）",
+            "播报必须走 ScenarioRuntime.audio_play()/PlaybackBackend；删除任务内自写播放循环",
+        )
+    if unmanaged:
+        gate.error(
+            "PLAYBACK_ACTION_UNMANAGED",
+            f"{len(unmanaged)} 行 [ACTION] 播报不是 lstest 托管格式（首个第 {unmanaged[0]} 行）",
+            "用 audio_play() 产生 [ACTION] 主机播放开始/结束；不要手写 play 动作",
+        )
+    if managed_start and managed_end < managed_start:
+        gate.error(
+            "PLAYBACK_INCOMPLETE",
+            f"主机播放开始 {managed_start} 次，但结束只记录 {managed_end} 次",
+            "确认每次 audio_play 都有回执；中途异常也要写结束状态",
+        )
+    if not any("[PLAYER]" in line for line in lines):
+        gate.warn(
+            "PLAYER_EVIDENCE_MISSING",
+            "没有 [PLAYER] 设备侧播放 marker，无法证明设备真的出声",
+            "项目 adapter 用 record_player_marker() 提交原始播放 marker",
+        )
+
+
+def _log_datetime(line: str) -> datetime | None:
+    match = TIMESTAMP_RE.match(line)
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S,%f")
+    except ValueError:
+        return None
+
+
+def _case_windows(lines: list[str]) -> list[dict[str, Any]]:
+    """Return CASE windows with the evidence tokens seen inside each window."""
+    windows: list[dict[str, Any]] = []
+    for line in lines:
+        match = TAG_RE.search(line)
+        if not match:
+            continue
+        tag = match.group(1)
+        if tag == "CASE":
+            case_match = CASE_ID_RE.search(line)
+            if not case_match:
+                continue
+            windows.append({
+                "case_id": case_match.group(1),
+                "start": _log_datetime(line),
+                "end": None,
+                "facts": set(),
+            })
+        elif tag in {"DEVICE", "PLAYER", "ONLINE"} and windows:
+            windows[-1]["facts"].update(EVIDENCE_REF_RE.findall(line))
+    for current, following in zip(windows, windows[1:]):
+        current["end"] = following["start"]
+    return windows
+
+
+def check_voice_timeline(gate: Gate, run_dir: Path) -> None:
+    """播报任务的 tool.log 必须按用例窗口归属结果和证据。
+
+    目的不是要求某种排版，而是让第三方只拿日志就能复核：每条 ``[RESULT]``
+    落在它自己 ``[CASE]`` 的时间窗内，引用的 ``fid/seq/marker`` 也出现在同一
+    窗口。时间跨度只作 warn，因为“跑得快”本身不是错误，结构错位才是。
+    """
+    cases = run_dir / "cases.csv"
+    tool = run_dir / "tool.log"
+    if not cases.is_file() or not tool.is_file():
+        return
+    try:
+        rows = list(csv.DictReader(cases.read_text(encoding="utf-8-sig").splitlines()))
+    except (OSError, ValueError):
+        return
+    audio_cases = {
+        str(row.get("case_id") or "").strip()
+        for row in rows
+        if str(row.get("audio_file") or "").strip()
+    } - {""}
+    if not audio_cases:
+        return
+
+    lines = tool.read_text(encoding="utf-8", errors="replace").splitlines()
+    windows = _case_windows(lines)
+    case_ids = [str(window["case_id"]) for window in windows]
+    results: list[tuple[datetime | None, str]] = []
+    device_lines = 0
+    tagged_times: list[datetime] = []
+    for line in lines:
+        match = TAG_RE.search(line)
+        if not match:
+            continue
+        stamp = _log_datetime(line)
+        if stamp is not None:
+            tagged_times.append(stamp)
+        tag = match.group(1)
+        if tag == "RESULT":
+            if "任务结束" not in line:
+                results.append((stamp, line))
+        elif tag in {"DEVICE", "PLAYER", "ONLINE"}:
+            device_lines += 1
+
+    if not windows:
+        gate.error(
+            "CASE_MARKERS_MISSING",
+            f"{len(audio_cases)} 个播报用例没有任何 [CASE] ... START 记录，无法按用例切分时序",
+            "用 ScenarioRuntime/CaseTimeline 打开用例窗口；不要只 emit [ACTION] play 后事后补 [RESULT]",
+        )
+    else:
+        missing = sorted(audio_cases - set(case_ids))
+        if missing:
+            gate.error(
+                "CASE_MARKER_ABSENT",
+                f"{len(missing)} 个播报用例没有对应的 [CASE] 记录: {', '.join(missing[:5])}",
+                "每个 cases.csv 用例都必须先写 [CASE] n/N START ... case_id=<id>",
+            )
+
+    if device_lines == 0:
+        gate.error(
+            "DEVICE_TIMELINE_MISSING",
+            "有播报用例，但 tool.log 没有任何 [DEVICE]/[PLAYER]/[ONLINE] 设备事件",
+            "adapter 必须把设备原始行作为 RawLogRecord 提交；结果不能只靠主机侧播放和事后判定",
+        )
+
+    if windows and results:
+        explicit_ids: list[str] = []
+        for index, (stamp, line) in enumerate(results):
+            explicit = RESULT_CASE_ID_RE.search(line)
+            if explicit:
+                explicit_ids.append(explicit.group(1))
+            if index >= len(windows):
+                gate.error(
+                    "RESULT_UNATTRIBUTED",
+                    f"第 {index + 1} 条 [RESULT] 没有对应的 [CASE] 窗口",
+                    "每个用例只能有一条终态结果；重试请使用新的 case_id，不要追加无主结果",
+                )
+                continue
+            window = windows[index]
+            if explicit and explicit.group(1) != window["case_id"]:
+                gate.error(
+                    "RESULT_ORDER_INVALID",
+                    f"[RESULT] 声明 case_id={explicit.group(1)}，但按顺序应对应 "
+                    f"{window['case_id']}",
+                    "用例关闭顺序必须与 [CASE] 开始顺序一致；不要先收集再重排",
+                )
+                continue
+            if stamp is not None and window["start"] is not None:
+                outside = stamp < window["start"]
+                if not outside and window["end"] is not None:
+                    outside = stamp >= window["end"]
+                if outside:
+                    gate.error(
+                        "RESULT_OUTSIDE_CASE",
+                        f"{window['case_id']} 的 [RESULT] 不在其 CASE 窗口内"
+                        f"（窗口 {window['start']} ~ {window['end'] or '后续'}）",
+                        "每完成一个用例立即 record_case；不要把结果攒到最后补写",
+                    )
+            refs = EVIDENCE_REF_RE.findall(line)
+            unmatched = [ref for ref in refs if ref not in window["facts"]]
+            if unmatched:
+                gate.error(
+                    "RESULT_UNATTRIBUTED",
+                    f"{window['case_id']} 的 [RESULT] 引用了窗口内不存在的证据: "
+                    f"{', '.join(sorted(set(unmatched))[:5])}",
+                    "结果只能引用本用例窗口内的设备事实；证据必须由 adapter 实时落账",
+                )
+        duplicates = sorted({cid for cid in explicit_ids if explicit_ids.count(cid) > 1})
+        if duplicates:
+            gate.error(
+                "CASE_DUPLICATE_TERMINAL",
+                f"同一 case_id 出现多条终态结果: {', '.join(duplicates[:5])}",
+                "一个用例只允许一个终态；重试必须使用新的 case_id",
+            )
+
+    result_times = [stamp for stamp, _ in results if stamp is not None]
+    if len(result_times) >= 2 and tagged_times:
+        result_span = (max(result_times) - min(result_times)).total_seconds()
+        run_span = (max(tagged_times) - min(tagged_times)).total_seconds()
+        if result_span <= 2 and run_span >= 60:
+            gate.warn(
+                "RESULT_BATCHED",
+                f"{len(result_times)} 条 [RESULT] 在 {result_span:.1f}s 内集中写出，但任务跨度 {run_span:.0f}s",
+                "时间线可疑；优先检查结果是否落在各自 CASE 窗口内",
+            )
+
+
+def _iter_task_scripts(task_dir: Path, policy: dict[str, Any] | None = None):
+    """Yield task-owned scripts that the entry policy must inspect.
+
+    ``adapters/`` is the one place allowed to open serial ports directly: its
+    job is to produce ``RawLogRecord`` for the kernel. Everything else in the
+    task directory must orchestrate through lstest/burner entry points.
+
+    Exclusions are matched by path segment, not by substring: a task file named
+    ``mylstest_run.py`` must not inherit the framework exemption.
+    """
+    policy = policy or load_execution_policy()
+    scan = policy.get("scan") or {}
+    suffixes = {
+        str(item).lower()
+        for item in (scan.get("suffixes") or BUILTIN_SCAN["suffixes"])
+    }
+    roots = scan.get("roots") or BUILTIN_SCAN["roots"]
+    excluded = {
+        str(item)
+        for item in (scan.get("exclude_dirs") or BUILTIN_SCAN["exclude_dirs"])
+    }
+    excluded_files = {str(item) for item in (scan.get("exclude_files") or [])}
+    seen: set[Path] = set()
+    for name in roots:
+        root = task_dir / str(name) if name else task_dir
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in suffixes:
+                continue
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            rel = path.relative_to(task_dir)
+            if any(part in excluded for part in rel.parts[:-1]):
+                continue
+            if path.name in excluded_files:
+                continue
+            yield path, rel.as_posix()
+
+
+def check_task_scripts(gate: Gate, task_dir: Path,
+                       policy: dict[str, Any] | None = None) -> None:
+    """任务目录不得藏着自写执行入口；动作只能经 lstest/burner 托管。"""
+    policy = policy or load_execution_policy()
+    for path, text in _iter_task_scripts(task_dir, policy):
+        try:
+            source = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for rule in policy.get("rules") or []:
+            hits = [
+                str(pattern)
+                for pattern in (rule.get("patterns") or [])
+                if str(pattern) in source
+            ]
+            for expression in rule.get("regex") or []:
+                try:
+                    match = re.search(str(expression), source)
+                except re.error:
+                    continue
+                if match:
+                    hits.append(match.group(0))
+            if not hits:
+                continue
+            code = str(rule.get("code") or "TASK_LOCAL_UNKNOWN")
+            message = f"{text} 绕过 lstest 执行入口: {', '.join(sorted(set(hits))[:6])}"
+            fix = str(rule.get("fix") or "")
+            if str(rule.get("severity") or "error").lower() == "warn":
+                gate.warn(code, message, fix)
+            else:
+                gate.error(code, message, fix)
+
+
 def check_longrun(gate: Gate, task_dir: Path) -> None:
     work = task_dir / "work"
     if not work.is_dir():
@@ -388,7 +752,10 @@ def run_gate(task_dir: Path, run_dir: Path | None = None, repo_root: Path | None
         check_marker_codes(gate, target, known_marker_codes(repo, task_dir))
         check_cases_results(gate, target)
         check_serial(gate, target)
+        check_playback_contract(gate, target)
+        check_voice_timeline(gate, target)
     check_longrun(gate, task_dir)
+    check_task_scripts(gate, task_dir, load_execution_policy(repo))
     check_continuous(gate, task_dir, target)
     check_profile_regression(gate, task_dir)
     return {

@@ -10,7 +10,7 @@
   "ports": [
     {
       "role": "control",
-      "port": "COM8",
+      "port": "COM13",
       "baudrate": 115200,
       "read_only": false,
       "capabilities": [
@@ -19,7 +19,7 @@
     },
     {
       "role": "csk",
-      "port": "COM5",
+      "port": "COM10",
       "baudrate": 921600,
       "read_only": false,
       "capabilities": [
@@ -31,7 +31,7 @@
     },
     {
       "role": "hisi",
-      "port": "COM3",
+      "port": "COM9",
       "baudrate": 921600,
       "read_only": true,
       "capabilities": [

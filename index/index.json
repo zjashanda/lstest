@@ -270,7 +270,8 @@
       "preconditions": [
         "合成只走 lstts（lstts-core）；不引入其他 TTS",
         "只使用本地音色时仅需 LSTTS_TTS_TOKEN",
-        "未指定声卡用系统默认 Render；指定稳定 key 失败不回退"
+        "未指定声卡用系统默认 Render；指定稳定 key 失败不回退",
+        "audio scan/play 只用于探测和调试；正式用例播报必须走 ScenarioRuntime.audio_play，finish_gate 会拦截自写播放器"
       ],
       "evidence_schema": "lstest.audio-manifest",
       "version": "1.1.0",
@@ -594,9 +595,10 @@
       "steps": [
         "tts 合成",
         "校验 WAV",
-        "audio scan/play"
+        "audio scan/play（仅探测）",
+        "正式播报交给 ScenarioRuntime.audio_play"
       ],
-      "entry": "python -u scripts/lstest.py tts --text-file <txt> --output <wav>；python -u scripts/lstest.py audio play --file <wav>"
+      "entry": "python -u scripts/lstest.py tts --text-file <txt> --output <wav>；python -u scripts/lstest.py audio play --file <wav>（仅探测）；正式播报走 ScenarioRuntime.audio_play()"
     },
     {
       "workflow_id": "wf.lstest.serial-evidence",

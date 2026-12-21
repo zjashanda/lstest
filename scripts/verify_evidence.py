@@ -29,6 +29,7 @@ except ImportError:  # pragma: no cover - direct execution fallback
 MARK_LINE_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} - (?:DEBUG|INFO|WARN|ERROR) - \[(?:MARK|DEVICE)\] "
     r"\S+\([^)]*\): ([A-Za-z][A-Za-z0-9_]*): (.*)$")
+EVIDENCE_SUFFIX_RE = re.compile(r"\s+\u8bc1\u636e=\S+\s*$")
 TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
 REQUIRED = result_layout.V4_UPLOAD_REQUIRED
@@ -94,7 +95,7 @@ def check_markers_in_serial(run_dir: Path) -> list[str]:
         match = MARK_LINE_RE.match(line)
         if not match:
             continue
-        value = (match.group(3) or "").strip()
+        value = EVIDENCE_SUFFIX_RE.sub("", (match.group(3) or "").strip()).strip()
         # 汇总行（flush_markers 产出）不是原始值，跳过逐字比对
         if value.startswith("共 ") or "条；" in value:
             continue

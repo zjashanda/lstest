@@ -107,6 +107,7 @@ Then restart Codex or OpenCode.
 ## 框架边界
 
 - 框架只定义测试流程类别、时间戳、标签、结果产物、关联/计数和轮末判定；不内置项目 marker、正则、捕获字段、端口、命令、业务值或默认展示字段。
+- **正式播报只能走 lstest 托管链路**：`ScenarioRuntime.audio_play()` / `PlaybackBackend`。禁止任务内自写播放器或播放循环；`lstest.py audio play` 只用于探测和调试。托管播报必须出现 `[ACTION] 主机播放开始/结束`，设备侧有 marker 时用 `record_player_marker()` 落 `[PLAYER]`；`finish_gate` 会对绕开托管链路的用例报 `PLAYBACK_BYPASSED` / `TASK_LOCAL_PLAYER`。详见 [references/playback-contract.md](references/playback-contract.md)。
 - profile 的 `presentation_capture` 是唯一展示值。`tool.log` 只显示 `KEY: 原始捕获值`，不显示正则、规则 ID、捕获字段名、内部关联 ID 或绝对路径。
 - 播放器原始 marker 必须原样显示。`state_class` 仅供去重、窗口和耗时计算，绝不能改写显示文本。
 - 每个活动 case 中到达的事实都立即按顺序显示，包括播报前与异常后；每轮只有一次 `[RESULT]`。必需而缺失的事实在轮末以空值行补齐。
@@ -222,6 +223,7 @@ PYTHONPATH=. python -m unittest discover -s lstest/tests -t .
 - [references/profile-driven-log-discovery.md](references/profile-driven-log-discovery.md)
 - [references/profile-driven-migration.md](references/profile-driven-migration.md)
 - [references/profile-schema.md](references/profile-schema.md)
+- [references/playback-contract.md](references/playback-contract.md)
 - [references/architecture-v5.md](references/architecture-v5.md)
 - [references/scenario-api.md](references/scenario-api.md)
 - [references/result-log-standard.md](references/result-log-standard.md)

@@ -1,0 +1,102 @@
+{
+  "schema": "ark.lstest-execution-entry-policy.v1",
+  "version": "2026-12-21.1",
+  "description": "任务脚本不得自带执行入口。规则按类别声明，finish_gate 与 task_guard 共用；新增入口只改本文件。",
+  "scan": {
+    "suffixes": [".py", ".ps1", ".sh", ".bat", ".cmd"],
+    "roots": ["", "scripts", "work"],
+    "exclude_dirs": [
+      "adapters", "result", "logs", "receipts", ".git", "__pycache__",
+      ".venv", "venv", "site-packages", "pyload"
+    ]
+  },
+  "rules": [
+    {
+      "code": "TASK_LOCAL_SERIAL",
+      "severity": "error",
+      "patterns": ["serial.Serial(", "serial.serial_for_url(", "stty -F", "cat /dev/tty", "termios."],
+      "fix": "串口采集必须走 lstest ScenarioRuntime/SerialSession；任务脚本只编排，不直接开串口"
+    },
+    {
+      "code": "TASK_LOCAL_BURN",
+      "severity": "error",
+      "patterns": ["cskburn", "BurnTool", "Uart_Burn_Tool", "burn_tool"],
+      "fix": "烧录必须走 repos/burner 的 burn.py 或 lstest 烧录场景；任务脚本不得直接调烧录工具"
+    },
+    {
+      "code": "TASK_LOCAL_RUNTIME",
+      "severity": "error",
+      "patterns": ["pip install", "--target /tmp", "--target=/tmp", "/tmp/lsttslib", "PYTHONPATH=/tmp"],
+      "fix": "执行必须用平台统一运行时 ark-python；任务里不得 pip --target 或临时 PYTHONPATH"
+    },
+    {
+      "code": "TASK_LOCAL_RESULT_FORMAT",
+      "severity": "error",
+      "patterns": [
+        "open(\"tool.log", "open('tool.log", "write_tool_log(", "append_tool_jsonl(",
+        "interaction_results.json", "cases.json", "\"results.json\""
+      ],
+      "fix": "六项产物只能由 TaskArtifacts/v4 生成；不得自建 results/cases JSON 或手写 tool.log"
+    },
+    {
+      "code": "TASK_LOCAL_TTS",
+      "severity": "error",
+      "patterns": ["lstts_core", "edge_tts", "edge-tts"],
+      "fix": "合成必须走 lstest tts / audio_synthesis；任务脚本不得直连 lstts_core 或 edge-tts"
+    },
+    {
+      "code": "TASK_LOCAL_PLAYER",
+      "severity": "error",
+      "patterns": ["winsound", "playsound", "sounddevice", "simpleaudio", "pygame.mixer", "aplay", "paplay", "ffplay"],
+      "fix": "删除自写播放器，改用 lstest.scripts.playback.PlaybackBackend 或 ScenarioRuntime.audio_play"
+    },
+    {
+      "code": "TASK_LOCAL_POWER",
+      "severity": "error",
+      "patterns": ["uhubctl", "usbrelay", "powerswitch", "relay_power"],
+      "fix": "上下电必须走 lstest 电源端口或 burner 控制阶段；任务脚本不得直接操作继电器/USB 电源"
+    },
+    {
+      "code": "TASK_LOCAL_NETWORK",
+      "severity": "error",
+      "patterns": ["socket.create_connection(", "mqtt.Client(", "websocket.create_connection("],
+      "fix": "设备网络交互必须走项目 adapter 并提交 RawLogRecord；任务脚本不得自建长连接"
+    },
+    {
+      "code": "TASK_LOCAL_OTA",
+      "severity": "error",
+      "patterns": ["adb push", "adb sideload", "ossutil cp", "curl -T"],
+      "fix": "OTA/固件下发必须走 lstest OTA 场景；任务脚本不得直接推送文件"
+    },
+    {
+      "code": "TASK_LOCAL_CAPTURE",
+      "severity": "error",
+      "patterns": ["arecord ", "pyaudio", "sounddevice.InputStream"],
+      "fix": "录音采集必须走 lstest 采集后端或串口会话；任务脚本不得自开声卡采集"
+    },
+    {
+      "code": "TASK_LOCAL_REMOTE_LOG",
+      "severity": "error",
+      "patterns": ["adb logcat", "plink ", "paramiko"],
+      "fix": "远程日志必须走 adapter/SerialSession 或平台任务；任务脚本不得自建 SSH/ADB 通道"
+    },
+    {
+      "code": "TASK_LOCAL_USB",
+      "severity": "error",
+      "patterns": ["pyudev", "usb.core.find"],
+      "fix": "USB 枚举与热插拔监控必须走 adapter；任务脚本不得直接枚举设备"
+    },
+    {
+      "code": "TASK_LOCAL_VENDOR_TOOL",
+      "severity": "error",
+      "regex": ["(?i)\\b[A-Za-z0-9_\\-]*Tool\\.exe\\b"],
+      "fix": "厂商工具必须登记为 burner/knowledge 资产并由 profile 调用；任务脚本不得直接拼命令行"
+    },
+    {
+      "code": "TASK_LOCAL_RESULT_VARIANT",
+      "severity": "error",
+      "patterns": ["\"report.json\"", "'report.json'", "\"summary.json\"", "\"summary.md\"", "\"report.md\""],
+      "fix": "结果只能写 v4 六项；不得自建 report/summary 文件冒充证据"
+    }
+  ]
+}

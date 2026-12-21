@@ -177,3 +177,9 @@ class ProfileDrivenTests(unittest.TestCase):
             path = Path(directory) / "adapter.py"
             path.write_text("artifacts.write_tool_log('x', 'y')\nruntime.record_recognition({}, source='x')\n", encoding="utf-8")
             self.assertEqual(len(validate_adapter_source(path)), 2)
+
+    def test_adapter_guard_rejects_task_local_playback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "adapter.py"
+            path.write_text("import winsound\nimport pygame.mixer\n", encoding="utf-8")
+            self.assertEqual(len(validate_adapter_source(path)), 2)

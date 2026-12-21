@@ -9,6 +9,10 @@ FORBIDDEN = (
     "write_tool_log(", "append_tool_jsonl(", "open(\"tool.log", "open('tool.log",
     "emit_fact(", "emit_judgement(", "emit_observation(", "timeline.",
     "record_recognition(", "record_wakeup(", "record_player_marker(",
+    "winsound", "playsound", "sounddevice", "simpleaudio", "pygame.mixer",
+    "aplay", "paplay", "ffplay",
+    "cskburn", "BurnTool", "Uart_Burn_Tool",
+    "lstts_core", "edge_tts", "edge-tts",
 )
 
 
