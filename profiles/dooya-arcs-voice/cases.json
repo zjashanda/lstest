@@ -1,0 +1,15 @@
+{
+  "schema": "lstest.voice-cases.v1",
+  "profile_id": "dooya-arcs-voice",
+  "cases": [
+    {"case_id": "open_all", "expected": "打开窗帘", "audio": "cmd_open_all.wav", "domain": "curtain"},
+    {"case_id": "close_all", "expected": "关闭窗帘", "audio": "cmd_close_all.wav", "domain": "curtain"},
+    {"case_id": "stop_all", "expected": "停止窗帘", "audio": "cmd_stop_all.wav", "domain": "curtain"},
+    {"case_id": "open_cloth", "expected": "打开布帘", "audio": "cmd_open_cloth.wav", "domain": "curtain"},
+    {"case_id": "close_cloth", "expected": "关闭布帘", "audio": "cmd_close_cloth.wav", "domain": "curtain"},
+    {"case_id": "stop_cloth", "expected": "停止布帘", "audio": "cmd_stop_cloth.wav", "domain": "curtain"},
+    {"case_id": "open_sheer", "expected": "打开纱帘", "audio": "cmd_open_sheer.wav", "domain": "curtain"},
+    {"case_id": "close_sheer", "expected": "关闭纱帘", "audio": "cmd_close_sheer.wav", "domain": "curtain"},
+    {"case_id": "stop_sheer", "expected": "停止纱帘", "audio": "cmd_stop_sheer.wav", "domain": "curtain"}
+  ]
+}

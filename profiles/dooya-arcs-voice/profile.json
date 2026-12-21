@@ -1,0 +1,161 @@
+{
+  "schema_version": 2,
+  "profile_id": "dooya-arcs-voice",
+  "contract_mode": "formal",
+  "ports": [
+    {
+      "role": "ap",
+      "port": "/dev/ttyACM0",
+      "baudrate": 921600,
+      "read_only": true,
+      "capabilities": ["serial_log", "wake_marker", "asr_marker", "tts_marker"],
+      "notes": "Reference value from NOAH-734 (USB Quad_Serial interface if00 -> :1.0). Re-enumerate on the target node."
+    }
+  ],
+  "recovery": {
+    "initialization_timeout_s": 30.0,
+    "restart_poll_interval_s": 0.5,
+    "stable_for_s": 3.0,
+    "stop_on_failure": true
+  },
+  "commands": [],
+  "coverage_policy": {
+    "roles": {"full": ["ap"], "minimum": ["ap"]},
+    "missing_non_minimum": "COVERAGE_DEGRADED",
+    "missing_minimum": "BLOCKED"
+  },
+  "case_timeline": {
+    "required_facts": ["WAKE", "ONLINE_ASR", "PLAYER", "ONLINE_INTENT", "COMMAND_ACK"]
+  },
+  "event_rules": [
+    {
+      "rule_id": "dooya-ap-wake-numbered",
+      "event_type": "wake_result",
+      "sources": {"sources": ["ap"], "roles": ["ap"]},
+      "regex": "WAKE\\((?P<mark>[0-9]+)\\)",
+      "presentation_capture": "mark",
+      "stage": "wake",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": ["wake"],
+      "empty_placeholder": "",
+      "fixtures": {
+        "positive": [{"text": "I/wakeup_algo WAKE(1): CHN=1, KEY=0(xiao3 ling2 xiao3 ling2)", "source": "ap", "presentation": "1"}],
+        "negative": [{"text": "I/wakeup_algo wakeup mark cleared", "source": "ap"}]
+      }
+    },
+    {
+      "rule_id": "dooya-ap-wakeup-mark",
+      "event_type": "wake_result",
+      "sources": {"sources": ["ap"], "roles": ["ap"]},
+      "regex": "(?P<mark>wakeup mark)",
+      "presentation_capture": "mark",
+      "stage": "wake",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": ["wake"],
+      "empty_placeholder": "",
+      "fixtures": {
+        "positive": [{"text": "algo info wakeup mark", "source": "ap", "presentation": "wakeup mark"}],
+        "negative": [{"text": "I/wakeup_algo WAKE(1): CHN=1", "source": "ap"}]
+      }
+    },
+    {
+      "rule_id": "dooya-ap-iat",
+      "event_type": "online_result",
+      "sources": {"sources": ["ap"], "roles": ["ap"]},
+      "regex": "\"sub\"\\s*:\\s*\"(?P<sub>iat)\".*?\"text\"\\s*:\\s*\"(?P<text>[^\"]*)\"(?:.*?\"sid\"\\s*:\\s*\"(?P<sid>[0-9a-fA-F-]{36})\")?",
+      "presentation_capture": "text",
+      "stage": "command",
+      "correlation": {"identity_capture": "sid"},
+      "mirror_policy": "distinct",
+      "required_for": ["command"],
+      "empty_placeholder": "",
+      "fixtures": {
+        "positive": [{"text": "{\"action\":\"result\",\"code\":\"0\",\"data\":{\"is_last\":true,\"result_id\":4,\"sub\":\"iat\",\"text\":\"打开窗帘。\"},\"desc\":\"success\",\"sid\":\"00000015-0000-4015-8000-001500000015\",\"fid\":\"b9333a9622db\"}", "source": "ap", "presentation": "打开窗帘。"}],
+        "negative": [{"text": "{\"action\":\"result\",\"data\":{\"sub\":\"tts\"},\"sid\":\"00000015-0000-4015-8000-001500000015\"}", "source": "ap"}]
+      }
+    },
+    {
+      "rule_id": "dooya-ap-nlp",
+      "event_type": "online_intent",
+      "sources": {"sources": ["ap"], "roles": ["ap"]},
+      "regex": "\"sub\"\\s*:\\s*\"(?P<sub>nlp)\"(?:.*?\"sid\"\\s*:\\s*\"(?P<sid>[0-9a-fA-F-]{36})\")?",
+      "presentation_capture": "sub",
+      "stage": "command",
+      "correlation": {"identity_capture": "sid"},
+      "mirror_policy": "distinct",
+      "required_for": ["command"],
+      "empty_placeholder": "",
+      "fixtures": {
+        "positive": [{"text": "{\"action\":\"result\",\"data\":{\"nlp_origin\":\"reply_text\",\"sub\":\"nlp\",\"type\":\"CUSTOM\"},\"desc\":\"success\",\"sid\":\"00000015-0000-4015-8000-001500000015\"}", "source": "ap", "presentation": "nlp"}],
+        "negative": [{"text": "{\"action\":\"result\",\"data\":{\"sub\":\"iat\",\"text\":\"打开窗帘\"},\"sid\":\"00000015-0000-4015-8000-001500000015\"}", "source": "ap"}]
+      }
+    },
+    {
+      "rule_id": "dooya-ap-tts",
+      "event_type": "player_state",
+      "sources": {"sources": ["ap"], "roles": ["ap"]},
+      "regex": "\"sub\"\\s*:\\s*\"(?P<sub>tts)\"(?:.*?\"sid\"\\s*:\\s*\"(?P<sid>[0-9a-fA-F-]{36})\")?",
+      "presentation_capture": "sub",
+      "stage": "command",
+      "correlation": {"identity_capture": "sid"},
+      "mirror_policy": "distinct",
+      "required_for": ["command"],
+      "empty_placeholder": "",
+      "state_class": "active",
+      "render_policy": "all",
+      "fixtures": {
+        "positive": [{"text": "{\"action\":\"result\",\"data\":{\"is_last\":true,\"result_id\":0,\"sub\":\"tts\"},\"desc\":\"success\",\"sid\":\"00000015-0000-4015-8000-001500000015\"}", "source": "ap", "presentation": "tts"}],
+        "negative": [{"text": "{\"action\":\"result\",\"data\":{\"sub\":\"nlp\"},\"sid\":\"00000015-0000-4015-8000-001500000015\"}", "source": "ap"}]
+      }
+    },
+    {
+      "rule_id": "dooya-ap-finish",
+      "event_type": "command_ack",
+      "sources": {"sources": ["ap"], "roles": ["ap"]},
+      "regex": "\"action\"\\s*:\\s*\"(?P<action>finish)\"(?:.*?\"sid\"\\s*:\\s*\"(?P<sid>[0-9a-fA-F-]{36})\")?",
+      "presentation_capture": "action",
+      "stage": "command",
+      "correlation": {"identity_capture": "sid"},
+      "mirror_policy": "distinct",
+      "required_for": ["command"],
+      "empty_placeholder": "",
+      "fixtures": {
+        "positive": [{"text": "{\"action\":\"finish\",\"code\":\"0\",\"data\":\"\",\"desc\":\"success\",\"sid\":\"000000ce-0000-40ce-8000-00ce000000ce\"}", "source": "ap", "presentation": "finish"}],
+        "negative": [{"text": "{\"action\":\"result\",\"data\":{\"sub\":\"iat\"},\"sid\":\"000000ce-0000-40ce-8000-00ce000000ce\"}", "source": "ap"}]
+      }
+    }
+  ],
+  "voice": {
+    "scenario": "dooya_arcs_voice",
+    "wake_audio": "wake.wav",
+    "wake_text": "小聆小玲",
+    "wake_gap_s": 4.0,
+    "case_gap_s": 4.0,
+    "finish_timeout_s": 35.0,
+    "warmup_s": 10.0,
+    "boot_settle_s": 15.0,
+    "render_device": "CSK6012Combo",
+    "cases_file": "cases.json",
+    "audio_manifest": "audio/manifest.json"
+  },
+  "notes": {
+    "topology": "single AP log port plus USB audio render endpoint",
+    "roles": {"ap": "AP console log, 921600, read-only"},
+    "wake_marker": "WAKE(1) or wakeup mark",
+    "event_chain": "iat -> nlp -> tts -> finish, all carrying the same sid",
+    "tolerance": "is_last may stay false and the last iat text wins; a serial line may be split, so flatten before JSON extraction; command text may include a trailing newline before punctuation",
+    "burn": "Dooya arcs firmware is burned through burner profile arcs-dooya (cskburn 2.0.9, Linux x86_64 only). This profile covers voice interaction after the burn.",
+    "evidence": "NOAH-734 result/202612212248: burn + verify + 9/9 voice PASS, gate ok=true"
+  },
+  "provenance": {
+    "source_repo": "zjashanda/lstest",
+    "source_commit": "NOAH-734",
+    "source_paths": ["profiles/dooya-arcs-voice/profile.json", "profiles/dooya-arcs-voice/cases.json"],
+    "evidence_class": "measured-device-log",
+    "captured_device_logs": false,
+    "verified": true,
+    "note": "Rules come from the NOAH-734 serial capture on aitestu; raw logs stay in the task result directory, not in this repository."
+  }
+}

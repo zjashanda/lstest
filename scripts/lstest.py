@@ -291,6 +291,25 @@ def parser() -> argparse.ArgumentParser:
     ota.add_argument("--run-dir", type=Path, default=None)
     ota.add_argument("--session-file", type=Path, default=None)
     ota.add_argument("--hardware", action="store_true", help="open serial ports and drive the device")
+    voice = sub.add_parser("voice", help="profile-driven voice interaction run (wake + command + sid link)")
+    voice.add_argument("--profile", type=Path, required=True)
+    voice.add_argument("--cases", type=Path, required=True)
+    voice.add_argument("--audio-dir", type=Path, required=True)
+    voice.add_argument("--task-dir", type=Path, required=True)
+    voice.add_argument("--task-id", required=True)
+    voice.add_argument("--run-dir", type=Path, default=None)
+    voice.add_argument("--scenario", default="voice_interaction")
+    voice.add_argument("--port", action="append", default=[], help="role=/dev/ttyACM0")
+    voice.add_argument("--port-role", default="ap")
+    voice.add_argument("--baudrate", type=int, default=0)
+    voice.add_argument("--playback-device-key", required=True)
+    voice.add_argument("--wake-audio", default="wake.wav")
+    voice.add_argument("--wake-text", default="小聆小玲")
+    voice.add_argument("--wake-gap-s", type=float, default=4.0)
+    voice.add_argument("--case-gap-s", type=float, default=4.0)
+    voice.add_argument("--finish-timeout-s", type=float, default=35.0)
+    voice.add_argument("--warmup-s", type=float, default=10.0)
+    voice.add_argument("--boot-settle-s", type=float, default=15.0)
     for name in ("init", "smoke"):
         command = sub.add_parser(name, help="执行基础初始化 smoke")
         command.add_argument("--profile", type=Path, required=True)
@@ -580,6 +599,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
             return 0 if str(payload.get("status")) in {"PASS", "EXPECTED"} else 2
+        if args.command == "voice":
+            try:
+                from .voice import run as run_voice
+            except ImportError:
+                from voice import run as run_voice  # type: ignore
+            return run_voice(args)
         profile = DeviceProfile.load(args.profile)
         ports = parse_ports(args.port, args.baudrate, profile) if args.port else []
         snapshot_block = None
