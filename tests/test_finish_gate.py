@@ -299,6 +299,22 @@ class FinishGateTests(unittest.TestCase):
         codes = {e["code"] for e in self.gate(task)["errors"]}
         self.assertNotIn("RESULT_BATCHED", codes)
 
+    def test_case_check_lines_do_not_split_window(self):
+        task = build_task(self.root, audio=True, managed_playback=True)
+        tool = task / "result" / "202611251200" / "tool.log"
+        tool.write_text("\n".join([
+            "2026-11-25 12:00:00,000 - INFO - [SYSTEM] 任务开始: task=NOAH-999",
+            "2026-11-25 12:00:01,000 - INFO - [CASE] 1/1 START 场景=voice 文本=hello case_id=G1",
+            "2026-11-25 12:00:02,000 - INFO - [ACTION] 主机播放开始: hello，文件=cmd.wav",
+            "2026-11-25 12:00:03,000 - INFO - [ACTION] 主机播放结束: hello，文件=cmd.wav，结果=OK",
+            "2026-11-25 12:00:03,100 - INFO - [DEVICE] csk(COM4): intent: hello",
+            "2026-11-25 12:00:04,000 - INFO - [CASE] 用例检查 wake: PASS。 case_id=G1",
+            "2026-11-25 12:00:04,100 - INFO - [CASE] 用例检查 asr: PASS。 case_id=G1",
+            "2026-11-25 12:00:04,200 - INFO - [RESULT] 本轮=PASS，原因=asr=hello",
+        ]) + "\n", encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertNotIn("RESULT_OUTSIDE_CASE", codes)
+
     def test_pasted_noah697_log_shape_fails(self):
         task = build_task(self.root, audio=True)
         tool = task / "result" / "202611251200" / "tool.log"

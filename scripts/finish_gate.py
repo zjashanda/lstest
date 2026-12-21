@@ -381,6 +381,10 @@ def _case_windows(lines: list[str]) -> list[dict[str, Any]]:
             continue
         tag = match.group(1)
         if tag == "CASE":
+            # ``[CASE] 用例检查 ...`` lines carry a case_id too, but they are
+            # check receipts inside the current window, not a new case start.
+            if "START" not in line:
+                continue
             case_match = CASE_ID_RE.search(line)
             if not case_match:
                 continue
