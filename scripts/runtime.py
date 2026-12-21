@@ -638,15 +638,27 @@ class ScenarioRuntime:
                 "device_playback_status": "UNVERIFIED",
             },
         )
+        spoken = (
+            spoken_text if spoken_text is not None
+            else self.artifacts.case_metadata(case_id).get("input_text", "")
+        )
         self.artifacts.timeline_action(
             case_id,
-            text=spoken_text if spoken_text is not None else self.artifacts.case_metadata(case_id).get("input_text", ""),
+            text=spoken,
             audio_file=audio_file,
             phase=phase,
         )
+        playback_started = time.monotonic()
         try:
             ok = self.player.play(audio_file, case_id=case_id, broadcast_id=broadcast_id, timeout=timeout)
         except Exception as error:
+            self.artifacts.timeline_action_end(
+                case_id,
+                text=spoken,
+                audio_file=audio_file,
+                status="FAILED",
+                duration_ms=int((time.monotonic() - playback_started) * 1000),
+            )
             self.broadcast_tracker.discard_broadcast(broadcast_id)
             playback = dict(self.player.last_playback)
             anomaly = self.artifacts.record_anomaly(
@@ -679,6 +691,13 @@ class ScenarioRuntime:
                 "broadcast_id": broadcast_id,
                 "playback": playback,
             }
+        self.artifacts.timeline_action_end(
+            case_id,
+            text=spoken,
+            audio_file=audio_file,
+            status="OK" if ok else "FAILED",
+            duration_ms=int((time.monotonic() - playback_started) * 1000),
+        )
         result: dict[str, Any] = {
             "returncode": 0 if ok else 1,
             "audio_file": str(audio_file),
