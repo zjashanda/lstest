@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "profile_id": "海尔海外空调_csk6_hisi",
+  "profile_id": "haier-overseas-ac-csk6-hisi",
   "contract_mode": "strict",
   "capabilities": {
     "wake_playback": true,
