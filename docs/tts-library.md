@@ -78,11 +78,11 @@ python -u lstest/scripts/tts_library_cli.py spec \
 
 # 先查库
 python -u lstest/scripts/tts_library_cli.py lookup --spec spec.json \
-  --task-dir /home/zhsh/workspace/tasks/NOAH-66
+  --task-dir $HOME/workspace/tasks/NOAH-66
 
 # 命中后取件（复制，不硬链接）
 python -u lstest/scripts/tts_library_cli.py fetch --spec spec.json \
-  --task-dir /home/zhsh/workspace/tasks/NOAH-66 \
+  --task-dir $HOME/workspace/tasks/NOAH-66 \
   --dest assets/tts/original
 ```
 

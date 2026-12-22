@@ -33,7 +33,7 @@ except ImportError:
 
 SELF_TEST_MARKERS = ("SELFTEST", "SELF_TEST", "_SELFTEST_SECONDS", "TEST_MODE")
 WINDOWS_TASK_ROOT = Path("D:/zhsh/workspace/tasks")
-LINUX_TASK_ROOT = Path("/home/zhsh/workspace/tasks")
+LINUX_TASK_ROOT = Path.home() / "workspace" / "tasks"
 
 
 def _check(name: str, ok: bool, detail: str = "", level: str = "block") -> Dict[str, Any]:

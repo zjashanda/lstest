@@ -465,7 +465,7 @@ class CoverageAndCliTests(unittest.TestCase):
 
     def test_cli_list_check_and_coverage(self) -> None:
         python = sys.executable
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         env = {"PYTHONPATH": str(root)}
         env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
         base_env = {**__import__("os").environ, **env}
