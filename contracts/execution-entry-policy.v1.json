@@ -1,6 +1,6 @@
 {
   "schema": "ark.lstest-execution-entry-policy.v1",
-  "version": "2026-12-21.1",
+  "version": "2026-12-22.1",
   "description": "任务脚本不得自带执行入口。规则按类别声明，finish_gate 与 task_guard 共用；新增入口只改本文件。",
   "scan": {
     "suffixes": [".py", ".ps1", ".sh", ".bat", ".cmd"],
@@ -84,7 +84,7 @@
       "code": "TASK_LOCAL_USB",
       "severity": "error",
       "patterns": ["pyudev", "usb.core.find"],
-      "fix": "USB 枚举与热插拔监控必须走 adapter；任务脚本不得直接枚举设备"
+      "fix": "USB 枚举与热插拔监控必须走体系设备识别入口 repos/usb-tree；任务脚本不得直接枚举或自行推断端口"
     },
     {
       "code": "TASK_LOCAL_VENDOR_TOOL",
