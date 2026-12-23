@@ -26,3 +26,10 @@ ark-python -m lstest.scripts.lstest voice \
 - 失败分类：无 `WAKE`→唤醒失败；有 `iat` 但文本不符→识别失败；缺 `nlp`/`tts`/`finish`→链路缺失；`sid` 无法归并→关联失败。
 
 - 音频由 lstts/IndexTTS 于 2026-12-24 重新合成（voice `付小春`，pvm1003 运行时），文本与 cases 一致；每个文件的 bytes/sha256 见 `audio/manifest.json`。
+
+## 已知设备问题（先排除再判音频/框架）
+
+1. **AP 挂死**：`lsusb` 有 `8765:5678`、`aplay -l` 有 `card 2`，但 `/dev/ttyACM0..ACM4` 在所有波特率下 0 字节。用 `cskburn -C arcs -s /dev/ttyACM5 -b 1500000 --chip-id` 复位（不写 flash），细则见 `repos/burner/references/arcs-cskburn.md` 7.1。
+2. **固件 assert 复位**：串口出现 `assert at .../lwip/net_al/net_al.c:716` → `system exception` → `Reset reason: 0x0001000c WATCHDOG SOFTWARE`。实测每 3–8 分钟一次，复位会打断正在识别的用例，表现是 `wake=True` 但 `asr=''` 或半截词。
+
+判定口径：单条 FAIL 先在该用例的识别窗口里找 `assert` / `AP main loop cnt: 1`。有复位就判设备问题并在回执里写明，不要改 profile、音频或音量去凑 PASS；同一音频在别的轮次 PASS 也证明它不是音频问题。
