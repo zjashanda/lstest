@@ -280,6 +280,46 @@ def check_knowledge_preflight(gate: Gate, task_dir: Path) -> None:
         gate.error("BLOCKED_KNOWLEDGE_PREFLIGHT", "knowledge_snapshot 缺少 service.freshness",
                    "重新运行 knowledge preflight")
 
+
+def check_runtime_env(gate: Gate, task_dir: Path) -> None:
+    """Prove the task ran on the pinned runtime, not a stray system Python."""
+    path = task_dir / "task.json"
+    if not path.is_file():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(payload, dict):
+        return
+    context = str(payload.get("context") or "").strip()
+    required = bool(payload.get("runtime_env_required")) or context == "platform_agent"
+    env = payload.get("runtime_env")
+    if not isinstance(env, dict) or not env:
+        if required:
+            gate.error("BLOCKED_RUNTIME_ENV", "task.json 缺少 runtime_env",
+                       "运行 ark-node runtime evidence --task-dir <任务目录> --require")
+        else:
+            gate.warn("RUNTIME_ENV_NOT_RECORDED", "task.json 没有 runtime_env",
+                      "正式任务应运行 ark-node runtime evidence --task-dir <任务目录>")
+        return
+    interpreter = env.get("interpreter") if isinstance(env.get("interpreter"), dict) else {}
+    blockers = env.get("blockers") if isinstance(env.get("blockers"), list) else []
+    problems = [str(item.get("detail") or item.get("code") or "") for item in blockers if isinstance(item, dict)]
+    if not problems and env.get("ok") is False:
+        problems.append(str(env.get("code") or "runtime_env.ok=false"))
+    if interpreter.get("matches_current") is False:
+        problems.append(
+            f"解释器不是 current.json 指向的运行时：{interpreter.get('path') or 'NA-PATH'}")
+    if not required:
+        if problems:
+            gate.warn("RUNTIME_ENV_NOT_CURRENT", "; ".join(problems[:4]),
+                      "本地会话可继续；正式任务必须用平台统一运行时")
+        return
+    if problems:
+        gate.error("BLOCKED_RUNTIME_ENV", "; ".join(problems[:4]),
+                   "用平台统一运行时执行任务；先 ark-node runtime evidence --task-dir <任务目录> --require")
+
 def check_marker_codes(gate: Gate, run_dir: Path, codes: set[str]) -> None:
     path = run_dir / "tool.log"
     if not path.is_file() or not codes:
@@ -814,6 +854,7 @@ def run_gate(task_dir: Path, run_dir: Path | None = None, repo_root: Path | None
     check_longrun(gate, task_dir)
     check_task_scripts(gate, task_dir, load_execution_policy(repo))
     check_knowledge_preflight(gate, task_dir)
+    check_runtime_env(gate, task_dir)
     check_continuous(gate, task_dir, target)
     check_profile_regression(gate, task_dir)
     return {

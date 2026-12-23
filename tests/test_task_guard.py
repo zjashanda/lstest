@@ -9,14 +9,20 @@ from lstest.scripts import task_guard
 
 
 def build_task(root: Path, framework: str = "lstest", plan: bool = True,
-               work_script: str = "") -> Path:
+               work_script: str = "", context: str = "", runtime_env: dict | None = None) -> Path:
     task = root / "NOAH-999"
     task.mkdir(parents=True)
-    (task / "task.json").write_text(json.dumps({
+    payload = {
         "schema": "ark.task.v1",
         "task_id": "NOAH-999",
         "execution_framework": framework,
-    }), encoding="utf-8")
+    }
+    if context:
+        payload["context"] = context
+    if runtime_env is not None:
+        payload["runtime_env"] = runtime_env
+        payload["runtime_env_required"] = True
+    (task / "task.json").write_text(json.dumps(payload), encoding="utf-8")
     if plan:
         (task / "plan.md").write_text("# plan\n", encoding="utf-8")
     if work_script:
@@ -58,6 +64,21 @@ class TaskGuardTests(unittest.TestCase):
             self.root, work_script="import subprocess\nsubprocess.run(['aplay', 'x.wav'])\n"))
         codes = {item["code"] for item in report["errors"]}
         self.assertIn("TASK_LOCAL_PLAYER", codes)
+
+    def test_platform_task_without_runtime_env_is_blocked(self):
+        report = task_guard.run(build_task(self.root, context="platform_agent"))
+        codes = {item["code"] for item in report["errors"]}
+        self.assertIn("BLOCKED_RUNTIME_ENV", codes)
+
+    def test_platform_task_with_system_python_is_blocked(self):
+        report = task_guard.run(build_task(
+            self.root, context="platform_agent",
+            runtime_env={"ok": False, "code": "BLOCKED_RUNTIME_ENV",
+                         "interpreter": {"matches_current": False},
+                         "blockers": [{"detail": "system python"}]},
+        ))
+        codes = {item["code"] for item in report["errors"]}
+        self.assertIn("BLOCKED_RUNTIME_ENV", codes)
 
 
 if __name__ == "__main__":

@@ -430,6 +430,42 @@ class FinishGateTests(unittest.TestCase):
         codes = {w["code"] for w in self.gate(task)["warnings"]}
         self.assertIn("LONGRUN_SHORT", codes)
 
+    def test_platform_task_without_runtime_env_fails(self):
+        task = build_task(self.root)
+        (task / "task.json").write_text(json.dumps({
+            "task_id": "NOAH-999",
+            "context": "platform_agent",
+            "runtime_env_required": True,
+        }), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("BLOCKED_RUNTIME_ENV", codes)
+
+    def test_platform_task_with_system_python_fails(self):
+        task = build_task(self.root)
+        (task / "task.json").write_text(json.dumps({
+            "task_id": "NOAH-999",
+            "context": "platform_agent",
+            "runtime_env_required": True,
+            "runtime_env": {
+                "ok": False,
+                "code": "BLOCKED_RUNTIME_ENV",
+                "interpreter": {"path": "C:/Python311/python.exe", "matches_current": False},
+                "blockers": [{"code": "BLOCKED_RUNTIME_ENV", "detail": "当前解释器不是 current.json 指向的运行时"}],
+            },
+        }), encoding="utf-8")
+        codes = {e["code"] for e in self.gate(task)["errors"]}
+        self.assertIn("BLOCKED_RUNTIME_ENV", codes)
+
+    def test_local_task_without_runtime_env_only_warns(self):
+        task = build_task(self.root)
+        (task / "task.json").write_text(json.dumps({
+            "task_id": "NOAH-999",
+            "context": "local_session",
+        }), encoding="utf-8")
+        report = self.gate(task)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertIn("RUNTIME_ENV_NOT_RECORDED", {w["code"] for w in report["warnings"]})
+
 
 class RequirePassTests(unittest.TestCase):
     def setUp(self):

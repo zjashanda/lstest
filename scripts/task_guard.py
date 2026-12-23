@@ -76,6 +76,7 @@ def run(task_dir: Path, require_knowledge: bool = False) -> dict[str, Any]:
         gate.error("PLAN_MISSING", "缺少 plan.md", "先写目标、场景、端口、判定和停止条件")
 
     finish_gate.check_task_scripts(gate, task_dir)
+    finish_gate.check_runtime_env(gate, task_dir)
     return {
         "ok": not gate.errors,
         "task_dir": str(task_dir),
