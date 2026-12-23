@@ -255,6 +255,31 @@ def check_task_json(gate: Gate, task_dir: Path, run_dir: Path) -> None:
         gate.warn("NO_STATUS", "task.json 缺少 task.status", "写 PASS/FAIL/BLOCKED 等")
 
 
+def check_knowledge_preflight(gate: Gate, task_dir: Path) -> None:
+    path = task_dir / "task.json"
+    if not path.is_file():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(payload, dict) or not payload.get("knowledge_preflight_required"):
+        return
+    snapshot = payload.get("knowledge_snapshot")
+    if not isinstance(snapshot, dict):
+        gate.error("BLOCKED_KNOWLEDGE_PREFLIGHT", "task.json 没有 knowledge_snapshot",
+                   "先运行 ark-node knowledge preflight")
+        return
+    snapshot_status = str(snapshot.get("status") or "").strip().upper()
+    if snapshot_status not in ("PASS", "NO_KNOWLEDGE_HIT"):
+        gate.error("BLOCKED_KNOWLEDGE_PREFLIGHT",
+                   f"knowledge_snapshot.status={snapshot_status or 'unset'}",
+                   "重新运行 knowledge preflight 并写回 task.json")
+    service = snapshot.get("service") if isinstance(snapshot.get("service"), dict) else {}
+    if not str(service.get("freshness") or "").strip():
+        gate.error("BLOCKED_KNOWLEDGE_PREFLIGHT", "knowledge_snapshot 缺少 service.freshness",
+                   "重新运行 knowledge preflight")
+
 def check_marker_codes(gate: Gate, run_dir: Path, codes: set[str]) -> None:
     path = run_dir / "tool.log"
     if not path.is_file() or not codes:
@@ -788,6 +813,7 @@ def run_gate(task_dir: Path, run_dir: Path | None = None, repo_root: Path | None
         check_voice_timeline(gate, target)
     check_longrun(gate, task_dir)
     check_task_scripts(gate, task_dir, load_execution_policy(repo))
+    check_knowledge_preflight(gate, task_dir)
     check_continuous(gate, task_dir, target)
     check_profile_regression(gate, task_dir)
     return {

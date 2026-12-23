@@ -21,7 +21,7 @@ try:
     from lstts_core.voices import resolve_voice as _core_resolve_voice
 except ImportError as error:
     raise ImportError(
-        'lstts_core is required. Run: pip install "lstts-core @ git+https://github.com/zjashanda/lstts.git@main"'
+        'lstts_core is required. Run: pip install "lstts-core @ git+https://github.com/zjashanda/lstts.git@dd466812cbe91d7f340e4a3a0c441d8dcb7d7f22"'
     ) from error
 
 

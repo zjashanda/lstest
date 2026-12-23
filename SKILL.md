@@ -90,7 +90,7 @@ python -m pip install -r requirements.txt
 - TTS 依赖 `lstts-core`：
 
 ```text
-lstts-core @ git+https://github.com/zjashanda/lstts.git@main
+lstts-core @ git+https://github.com/zjashanda/lstts.git@dd466812cbe91d7f340e4a3a0c441d8dcb7d7f22
 ```
 
 - `lstts` 是 TTS 的唯一来源。lstest 不复制 TTS 实现。
@@ -100,12 +100,12 @@ lstts-core @ git+https://github.com/zjashanda/lstts.git@main
 更新 `lstts` 仓库后，在 lstest 使用的 venv 中执行：
 
 ```powershell
-pip install -U --force-reinstall --no-cache-dir "lstts-core @ git+https://github.com/zjashanda/lstts.git@main"
+pip install -U --force-reinstall --no-cache-dir "lstts-core @ git+https://github.com/zjashanda/lstts.git@dd466812cbe91d7f340e4a3a0c441d8dcb7d7f22"
 ```
 
 - 不需要修改 lstest 代码。
 - 多个 Skill 共用 venv 时执行一次即可。
-- 固定版本时把 `@main` 换成对应 tag，例如 `@v1.0.0`。
+- 依赖固定到已验收 commit（dd466812cbe91d7f340e4a3a0c441d8dcb7d7f22）；升级时先改 requirements 与文档里的 commit，再更新 venv。
 - 检查版本：
 
 ```powershell

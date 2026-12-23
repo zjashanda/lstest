@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - direct execution fallback
     import finish_gate  # type: ignore
 
 
-def run(task_dir: Path) -> dict[str, Any]:
+def run(task_dir: Path, require_knowledge: bool = False) -> dict[str, Any]:
     gate = finish_gate.Gate()
     task_dir = Path(task_dir).expanduser()
     if not task_dir.is_dir():
@@ -53,6 +53,25 @@ def run(task_dir: Path) -> dict[str, Any]:
                     "task_id 必须等于任务目录名（Issue 编号）",
                 )
 
+            task_status = str(payload.get("status") or "").strip().upper()
+            knowledge_required = require_knowledge or task_status in ("RUNNING", "EXECUTING")
+            if payload.get("knowledge_preflight_required") and knowledge_required:
+                snapshot = payload.get("knowledge_snapshot")
+                snapshot_status = ""
+                if isinstance(snapshot, dict):
+                    snapshot_status = str(snapshot.get("status") or "").strip().upper()
+                if snapshot_status not in ("PASS", "NO_KNOWLEDGE_HIT"):
+                    gate.error(
+                        "BLOCKED_KNOWLEDGE_PREFLIGHT",
+                        "task.json 没有有效 knowledge_snapshot",
+                        "先运行 ark-node knowledge preflight",
+                    )
+                elif not str((snapshot.get("service") or {}).get("freshness") or "").strip():
+                    gate.error(
+                        "BLOCKED_KNOWLEDGE_PREFLIGHT",
+                        "knowledge_snapshot 缺少 service.freshness",
+                        "重新运行 ark-node knowledge preflight",
+                    )
     if not (task_dir / "plan.md").is_file():
         gate.error("PLAN_MISSING", "缺少 plan.md", "先写目标、场景、端口、判定和停止条件")
 
@@ -68,9 +87,10 @@ def run(task_dir: Path) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task-dir", required=True)
+    parser.add_argument("--require-knowledge", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    report = run(Path(args.task_dir))
+    report = run(Path(args.task_dir), require_knowledge=args.require_knowledge)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
