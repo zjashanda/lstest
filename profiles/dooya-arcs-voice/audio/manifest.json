@@ -1,17 +1,57 @@
 {
   "schema": "lstest.voice-audio.v1",
   "profile_id": "dooya-arcs-voice",
-  "source": "NOAH-734 assets/audio, synthesized command prompts",
+  "source": "lstts/IndexTTS re-synthesis 2026-12-24 on pvm1003 (voice 付小春); replaces NOAH-734 wavs with identical spoken text",
   "files": [
-    {"file": "cmd_close_all.wav", "bytes": 31310, "sha256": "10913f90908509f5b8bdaa7cf2adcda6ab87eeaa02704c501aa5b70669214eed"},
-    {"file": "cmd_close_cloth.wav", "bytes": 31310, "sha256": "6caf5c66ac5a307b9c1e7e51f49651cbfc7875940886af9d5fec9f82ea54d418"},
-    {"file": "cmd_close_sheer.wav", "bytes": 31310, "sha256": "e04d497204479758fcb4288ae57366eedd6745c963e2778e83ac6401a7e3c563"},
-    {"file": "cmd_open_all.wav", "bytes": 34894, "sha256": "81406dab7bba4f4d5ec9d5592098e9281aa1a0ed1ebbf9ec06cd0420fe83a53f"},
-    {"file": "cmd_open_cloth.wav", "bytes": 33358, "sha256": "6bf36fedd56f4be49f4743024b8f471515d5ce49a66f5ec926cda7dceeba7086"},
-    {"file": "cmd_open_sheer.wav", "bytes": 36942, "sha256": "21c9cfb9636f4b3274db76dfebf88fd5e781b5088364ef1ace7542b882788ab1"},
-    {"file": "cmd_stop_all.wav", "bytes": 34894, "sha256": "b1274de08e9cc4c75125b3ee4a212456d21a3950a3a052aafa25328c18b02d39"},
-    {"file": "cmd_stop_cloth.wav", "bytes": 31310, "sha256": "7d297c95dafa8b93247dfd7fff1f618a06cb6c21caab954d8d9313194acb9168"},
-    {"file": "cmd_stop_sheer.wav", "bytes": 36942, "sha256": "34e71deb5e41b01a8cf7692158750cb47a0bc6b5efbf6d308003ef6859bb52ee"},
-    {"file": "wake.wav", "bytes": 34894, "sha256": "907aa2d8edd4639a23f857cb5eeecc8094de8699db4c19be15478cb55f4bf12a"}
+    {
+      "file": "wake.wav",
+      "bytes": 33358,
+      "sha256": "643a4eb830ac401ee175e4ccdbd5d77c993b99eb7e923882d79b26f07dc590dd"
+    },
+    {
+      "file": "cmd_open_all.wav",
+      "bytes": 38478,
+      "sha256": "762039eaa90f35b0ee878bc9977ff3436d84ae519ed34be2c8be449fc968b2a8"
+    },
+    {
+      "file": "cmd_close_all.wav",
+      "bytes": 34894,
+      "sha256": "f0b05d5013d44b2e1f589578a27cc8ef9e9612f3e3d7c0c6421e3d81d1584b6c"
+    },
+    {
+      "file": "cmd_stop_all.wav",
+      "bytes": 34894,
+      "sha256": "8cc67d05b0c3aff575d548480c50546429b8dd99d33843f3f67b225e0753361b"
+    },
+    {
+      "file": "cmd_open_cloth.wav",
+      "bytes": 34894,
+      "sha256": "297f38dacfd402c72ca52f301d24c77b5c8e3f4fd31f903b9e9d7cbd44b4a43a"
+    },
+    {
+      "file": "cmd_close_cloth.wav",
+      "bytes": 31310,
+      "sha256": "862094e6839a95dd36a427e272d5f29a44f5cebeaa8fb98214f12a2df067730e"
+    },
+    {
+      "file": "cmd_stop_cloth.wav",
+      "bytes": 31310,
+      "sha256": "34cb381978d893b6cae5cf2b7ea4f36420caca8a294a18f2cf53059f9125927a"
+    },
+    {
+      "file": "cmd_open_sheer.wav",
+      "bytes": 36942,
+      "sha256": "936d48968590c8fd32f56a27c998d1c4976c58d5b38ff668bf1057d602765d47"
+    },
+    {
+      "file": "cmd_close_sheer.wav",
+      "bytes": 34894,
+      "sha256": "f933db57358ccd311427a8e06a5c4e52d50f394a0871f15769da3dda1536ce2f"
+    },
+    {
+      "file": "cmd_stop_sheer.wav",
+      "bytes": 38478,
+      "sha256": "b131f82088071e7c440f05b0d1ffd198f94da676aaf277392aad85b2984f85e9"
+    }
   ]
 }

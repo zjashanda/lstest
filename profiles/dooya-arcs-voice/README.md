@@ -24,3 +24,5 @@ ark-python -m lstest.scripts.lstest voice \
 - 本 profile 只覆盖语音链路；烧录使用 `repos/burner/scripts/profiles/arcs-dooya.json`，cskburn 仅限 Linux x86_64。
 - 不提交原始串口日志；证据留在任务结果目录，profile 只声明规则和音频 `sha256`。
 - 失败分类：无 `WAKE`→唤醒失败；有 `iat` 但文本不符→识别失败；缺 `nlp`/`tts`/`finish`→链路缺失；`sid` 无法归并→关联失败。
+
+- 音频由 lstts/IndexTTS 于 2026-12-24 重新合成（voice `付小春`，pvm1003 运行时），文本与 cases 一致；每个文件的 bytes/sha256 见 `audio/manifest.json`。
