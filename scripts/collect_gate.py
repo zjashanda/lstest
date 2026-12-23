@@ -36,6 +36,12 @@ WINDOWS_TASK_ROOT = Path("D:/zhsh/workspace/tasks")
 LINUX_TASK_ROOT = Path.home() / "workspace" / "tasks"
 
 
+try:
+    from .console import setup_stdio
+except ImportError:  # pragma: no cover - direct execution fallback
+    from console import setup_stdio
+
+
 def _check(name: str, ok: bool, detail: str = "", level: str = "block") -> Dict[str, Any]:
     return {"check": name, "ok": bool(ok), "level": level if not ok else "info",
             "detail": "" if ok else detail}
@@ -154,6 +160,7 @@ def _summarize(checks: List[Dict[str, Any]], phase: str, task_dir: Path) -> Dict
 
 
 def main() -> int:
+    setup_stdio()
     parser = argparse.ArgumentParser(description="serial task pre/post gate")
     parser.add_argument("phase", choices=["pre", "post"])
     parser.add_argument("--task-dir", required=True)

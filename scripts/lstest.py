@@ -47,6 +47,12 @@ except ImportError:
 
 
 
+try:
+    from .console import setup_stdio
+except ImportError:  # pragma: no cover - direct execution fallback
+    from console import setup_stdio
+
+
 def _no_window_flags() -> int:
     """Windows 下禁止子进程创建控制台窗口。"""
     return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
@@ -535,6 +541,7 @@ def run_result_command(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    setup_stdio()
     args = parser().parse_args(argv)
     if args.command == "list":
         payload = {

@@ -35,6 +35,12 @@ TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 REQUIRED = result_layout.V4_UPLOAD_REQUIRED
 
 
+try:
+    from .console import setup_stdio
+except ImportError:  # pragma: no cover - direct execution fallback
+    from console import setup_stdio
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     digest.update(path.read_bytes())
@@ -174,6 +180,7 @@ def verify(run_dir: Path, task_dir: Path | None = None) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    setup_stdio()
     parser = argparse.ArgumentParser(description="证据交叉校验（不信任客户端结论）")
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--task-dir", default="")

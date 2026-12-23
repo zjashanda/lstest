@@ -22,6 +22,12 @@ except ImportError:  # pragma: no cover - direct execution fallback
     import finish_gate  # type: ignore
 
 
+try:
+    from .console import setup_stdio
+except ImportError:  # pragma: no cover - direct execution fallback
+    from console import setup_stdio
+
+
 def run(task_dir: Path, require_knowledge: bool = False) -> dict[str, Any]:
     gate = finish_gate.Gate()
     task_dir = Path(task_dir).expanduser()
@@ -86,6 +92,7 @@ def run(task_dir: Path, require_knowledge: bool = False) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    setup_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task-dir", required=True)
     parser.add_argument("--require-knowledge", action="store_true")

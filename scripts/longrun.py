@@ -40,6 +40,12 @@ DEFAULTS = {
 }
 
 
+try:
+    from .console import setup_stdio
+except ImportError:  # pragma: no cover - direct execution fallback
+    from console import setup_stdio
+
+
 def now_text() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -301,6 +307,7 @@ def cmd_stop(work_dir: Path, name: str) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    setup_stdio()
     parser = argparse.ArgumentParser(description="长任务引擎（调试/短测/压测/长监控共用）")
     sub = parser.add_subparsers(dest="action", required=True)
 

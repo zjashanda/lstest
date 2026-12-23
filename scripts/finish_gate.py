@@ -80,6 +80,12 @@ BUILTIN_RULES = (
 )
 
 
+try:
+    from .console import setup_stdio
+except ImportError:  # pragma: no cover - direct execution fallback
+    from console import setup_stdio
+
+
 def load_execution_policy(repo_root: Path | None = None) -> dict[str, Any]:
     """Load the entry policy; fall back to the built-in six rules."""
     candidates: list[Path] = []
@@ -867,6 +873,7 @@ def run_gate(task_dir: Path, run_dir: Path | None = None, repo_root: Path | None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    setup_stdio()
     parser = argparse.ArgumentParser(description="收尾门禁：产物不合规即失败")
     parser.add_argument("--task-dir", required=True)
     parser.add_argument("--run", default="", help="指定运行目录名；默认取最新")
@@ -908,7 +915,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         (run_dir / "gate.json").write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"gate.json -> {run_dir / 'gate.json'}（ok={report['ok']}）")
+        if not args.json:
+            print(f"gate.json -> {run_dir / 'gate.json'}（ok={report['ok']}）")
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
