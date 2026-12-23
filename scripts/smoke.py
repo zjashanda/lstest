@@ -51,6 +51,23 @@ def collect_initialization_evidence(
     return matched
 
 
+def initialization_window_s(profile: DeviceProfile) -> float:
+    """How long the generic smoke waits for initialization evidence.
+
+    Three seconds is enough when the device prints a boot marker, but an idle
+    and still-alive port can emit a line only every 5-10s.  A shorter window
+    then guarantees an empty ``serial_logs/`` and a false ``SERIAL_ALL_EMPTY``
+    in finish_gate, so honour the profile's declared initialization timeout
+    (capped at 20s) instead of hard-coding three seconds.
+    """
+    window = 3.0
+    try:
+        declared = float(profile.recovery.get("initialization_timeout_s") or 0.0)
+    except (TypeError, ValueError):
+        declared = 0.0
+    return max(window, min(declared, 20.0))
+
+
 def run_smoke(
     connection: ConnectionSpec,
     profile_path: Path,
@@ -106,7 +123,7 @@ def run_smoke(
             init_events = collect_initialization_evidence(
                 capture,
                 profile,
-                timeout_s=3.0,
+                timeout_s=initialization_window_s(profile),
                 cursors=init_cursor,
             ) if not capture.open_failures else []
             init_ok = bool(init_events)

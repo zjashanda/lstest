@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 
 from lstest.scripts.core import ConnectionSpec
-from lstest.scripts.smoke import run_smoke
+from lstest.scripts.profile import DeviceProfile
+from lstest.scripts.smoke import initialization_window_s, run_smoke
 
 
 PROFILE = {
@@ -41,6 +42,31 @@ class SmokeArtifactTests(unittest.TestCase):
                 results = list(csv.DictReader(handle))
             self.assertEqual([row["case_id"] for row in results], ["SMOKE"])
             self.assertEqual(results[0]["final_status"], "PASS")
+
+
+class InitializationWindowTests(unittest.TestCase):
+    def _profile(self, recovery):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "profile.json"
+        payload = {**PROFILE, "recovery": recovery} if recovery is not None else PROFILE
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return DeviceProfile.load(path)
+
+    def test_default_window_is_three_seconds(self) -> None:
+        self.assertEqual(initialization_window_s(self._profile(None)), 3.0)
+
+    def test_declared_timeout_extends_window(self) -> None:
+        self.assertEqual(
+            initialization_window_s(self._profile({"initialization_timeout_s": 15})),
+            15.0,
+        )
+
+    def test_window_is_capped(self) -> None:
+        self.assertEqual(
+            initialization_window_s(self._profile({"initialization_timeout_s": 600})),
+            20.0,
+        )
 
 
 if __name__ == "__main__":
