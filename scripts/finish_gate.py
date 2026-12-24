@@ -357,6 +357,43 @@ def check_cases_results(gate: Gate, run_dir: Path) -> None:
     if missing:
         gate.warn("CASE_WITHOUT_RESULT", f"{len(missing)} 个用例没有终态: {', '.join(missing[:5])}",
                   "results.csv 每用例必须一行")
+    tool_lines = []
+    tool = run_dir / "tool.log"
+    if tool.is_file():
+        tool_lines = tool.read_text(encoding="utf-8", errors="replace").splitlines()
+    for row in result_rows:
+        case_id = str(row.get("case_id") or "").strip()
+        expected_raw = str(row.get("frames_expected") or "").strip()
+        seen_raw = str(row.get("frames_seen") or "").strip()
+        ok_raw = str(row.get("frames_ok") or "").strip().lower()
+        if not expected_raw and not seen_raw and not ok_raw:
+            continue
+        try:
+            expected = int(expected_raw)
+            seen = int(seen_raw)
+        except ValueError:
+            gate.error("FRAME_COLUMNS_INVALID",
+                       f"{case_id}: frames_expected/frames_seen 必须是整数",
+                       "由 lstest voice 写入三列，不得手填")
+            continue
+        frames_ok = ok_raw in {"true", "1", "yes", "pass"}
+        if expected <= 0:
+            gate.error("FRAME_COLUMNS_INVALID", f"{case_id}: frames_expected 必须为正整数",
+                       "没有 expect_frames 的用例三列必须为空")
+            continue
+        if not frames_ok:
+            gate.error("FRAME_ASSERTION_FAILED",
+                       f"{case_id}: 协议帧断言失败（expected={expected}, seen={seen}）",
+                       "检查协议口订阅、帧前缀/长度/index_byte 与用例窗口")
+            continue
+        matched = any(
+            f"case_id={case_id}" in line and "FRAME role=" in line
+            for line in tool_lines
+        )
+        if not matched:
+            gate.error("FRAME_EVIDENCE_MISSING",
+                       f"{case_id}: frames_ok=true 但 tool.log 没有对应 FRAME 行",
+                       "协议帧证据必须由 lstest voice 写入 tool.log")
 
 
 def _serial_required(run_dir: Path) -> bool:

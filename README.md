@@ -112,7 +112,7 @@ Then restart Codex or OpenCode.
 - 播放器原始 marker 必须原样显示。`state_class` 仅供去重、窗口和耗时计算，绝不能改写显示文本。
 - 每个活动 case 中到达的事实都立即按顺序显示，包括播报前与异常后；每轮只有一次 `[RESULT]`。必需而缺失的事实在轮末以空值行补齐。
 - v1 结果目录仅保留 `serial_logs/*.log`、`tool.log`、`results.csv`、`cases.csv`；v2 增加 `events.jsonl`、`raw/`、`summary.md`、`summary.json`，`tool.log` 为完整动作审计（每事件一行、毫秒、TOOL+DEVICE）。
-- v4（新任务默认）在 `result/<YYYYmmddHHMM>/` 下固定六项：`serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`。`tool.log` 固定 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`，`LEVEL` 原样大写且不补齐空格，标签只能是 `SYSTEM/CASE/ACTION/COMMAND/DEVICE/ONLINE/PLAYER/ERROR/RESULT/SUMMARY`；`task.json` 为 `lstest.task.v1`，产物用 `sha256` 登记。启用结构化事件时允许附加 `events/` 与 `reports/`，但不替代六项。旧 v1/v2/v3 继续可读，见 [references/result-layout-v4.md](references/result-layout-v4.md)。禁止 `.bin`、`task.log`、`tool_logs` 和临时结果文件。
+- v4（新任务默认）在 `result/<YYYYmmddHHMM>/` 下固定六项：`serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`。`tool.log` 固定 `YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG]`，`LEVEL` 原样大写且不补齐空格，标签只能是 `SYSTEM/CASE/ACTION/COMMAND/DEVICE/ONLINE/PLAYER/ERROR/RESULT/SUMMARY`；`task.json` 为 `lstest.task.v1`，产物用 `sha256` 登记。协议帧用例在 `results.csv` 末尾追加 `frames_expected/frames_seen/frames_ok`，`tool.log` 用 `[DEVICE] FRAME` 记录；不新增标签。启用结构化事件时允许附加 `events/` 与 `reports/`，但不替代六项。旧 v1/v2/v3 继续可读，见 [references/result-layout-v4.md](references/result-layout-v4.md)。禁止 `.bin`、`task.log`、`tool_logs` 和临时结果文件。
 - v2 的结论只由 `events.jsonl` 计算；`gate_pass=false` 时禁止签发 PASS；手改 `tool.log`/`summary.*` 会被 `eventlog verify` 判为漂移。
 
 ## 异常与停止

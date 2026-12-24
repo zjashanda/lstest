@@ -14,6 +14,11 @@ try:
 except ImportError:  # direct execution fallback
     from core import sha256_file
 
+try:
+    from . import protocol_frames
+except ImportError:  # direct execution fallback
+    import protocol_frames  # type: ignore
+
 
 class ProfileError(ValueError):
     pass
@@ -338,6 +343,7 @@ class DeviceProfile:
             if wake_word_id in wake_word_ids:
                 raise ProfileError(f"duplicate wake_word_id: {wake_word_id}")
             wake_word_ids.add(wake_word_id)
+        cls._validate_ports(payload)
         cls._validate_marker_rules(payload)
         cls._validate_custom_codes(payload)
         cls._validate_event_rules(payload)
@@ -353,6 +359,37 @@ class DeviceProfile:
         candidate.setdefault("schema", "lstest.state-extension.v1")
         candidate.setdefault("profile_id", self.profile_id)
         return state_catalog.validate_extension(candidate)
+
+    @staticmethod
+    def _validate_ports(payload: Mapping[str, Any]) -> None:
+        """Validate declared roles; protocol ports must carry a complete frame spec."""
+        seen_protocol: set[str] = set()
+        for index, item in enumerate(payload.get("ports", []) or []):
+            location = f"ports[{index}]"
+            if not isinstance(item, Mapping):
+                raise ProfileError(f"{location} must be an object")
+            role = str(item.get("role") or "").strip()
+            if not role:
+                raise ProfileError(f"{location} requires role")
+            if "baudrate" in item:
+                try:
+                    if int(item["baudrate"]) <= 0:
+                        raise ValueError
+                except (TypeError, ValueError) as error:
+                    raise ProfileError(f"{location}.baudrate must be positive") from error
+            frame = item.get("frame")
+            if role.lower() == "protocol":
+                if frame is None:
+                    raise ProfileError(f"BLOCKED_PROFILE_FRAME_INCOMPLETE: {location} role=protocol requires frame")
+                try:
+                    protocol_frames.parse_frame_spec(frame)
+                except protocol_frames.FrameSpecError as error:
+                    raise ProfileError(f"BLOCKED_PROFILE_FRAME_INCOMPLETE: {location}.frame {error}") from error
+                if role in seen_protocol:
+                    raise ProfileError(f"{location} duplicate protocol role: {role}")
+                seen_protocol.add(role)
+            elif frame is not None:
+                raise ProfileError(f"{location}.frame is only valid when role=protocol")
 
     @staticmethod
     def _validate_custom_codes(payload: Mapping[str, Any]) -> None:

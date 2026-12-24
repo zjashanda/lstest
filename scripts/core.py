@@ -387,7 +387,7 @@ class TaskArtifacts:
         "input_text", "audio_file", "audio_sha256", "profile_version", "profile_sha256",
         "raw_fact_counts", "logical_fact_counts", "association", "anomaly_codes",
         "primary_reason", "raw_status", "reviewed_status", "final_status", "reason",
-        "evidence", "facts_json",
+        "evidence", "facts_json", "frames_expected", "frames_seen", "frames_ok",
     )
     CASE_FIELDS = (
         "case_order", "case_id", "scenario", "input_text", "audio_file", "audio_sha256",
@@ -827,7 +827,7 @@ class TaskArtifacts:
         "OTA_ENV_SET_RETRY": "COMMAND",
         "CASE": "CASE", "CASE_WINDOW_OPENED": "CASE", "CASE_WINDOW_CLOSED": "CASE",
         "CASE_CHECK": "CASE",
-        "DEVICE": "DEVICE", "OBSERVED_TAGS": "DEVICE", "FIXED_FACT": "DEVICE",
+        "DEVICE": "DEVICE", "FRAME": "DEVICE", "OBSERVED_TAGS": "DEVICE", "FIXED_FACT": "DEVICE",
         "MARK": "DEVICE", "MARKERS": "DEVICE", "MARKER_SUMMARY": "DEVICE",
         "DEVICE_RESTART_DETECTED": "DEVICE", "INIT_READY": "DEVICE",
         "INIT_STABLE": "DEVICE", "PROFILE_RECOVERY_RESULT": "DEVICE",
@@ -1757,6 +1757,9 @@ class TaskArtifacts:
                 "reason": result.reason,
                 "evidence": self._short_evidence(result.evidence),
                 "facts_json": json.dumps(facts, ensure_ascii=False, sort_keys=True, default=str),
+                "frames_expected": facts.get("frames_expected", ""),
+                "frames_seen": facts.get("frames_seen", ""),
+                "frames_ok": facts.get("frames_ok", ""),
             }
             for name in self.detail_fields:
                 row[name] = facts.get(name, "")

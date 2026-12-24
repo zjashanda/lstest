@@ -24,6 +24,7 @@ for import_root in (PROJECT_ROOT, PACKAGE_ROOT):
 
 try:
     from .core import CaseResult, CaseSpec, PortSpec, TaskArtifacts
+    from . import protocol_frames
     from .profile import DeviceProfile, RawLogRecord
     from .runtime import ScenarioRuntime
     from .serial_capture import SerialManager
@@ -31,6 +32,7 @@ try:
     from .shell import ProfileCommandSender
 except ImportError:  # 直接执行
     from core import CaseResult, CaseSpec, PortSpec, TaskArtifacts  # type: ignore
+    import protocol_frames  # type: ignore
     from profile import DeviceProfile, RawLogRecord  # type: ignore
     from runtime import ScenarioRuntime  # type: ignore
     from serial_capture import SerialManager  # type: ignore
@@ -48,6 +50,60 @@ def _load_cases(path: Path) -> list[dict[str, Any]]:
     if not isinstance(cases, list) or not cases:
         raise SystemExit(f"cases file has no cases: {path}")
     return [dict(item) for item in cases if isinstance(item, dict)]
+
+
+def _protocol_ports(profile: DeviceProfile) -> list[dict[str, Any]]:
+    return [
+        dict(item) for item in profile.ports
+        if str(item.get("role") or "").lower() == "protocol"
+    ]
+
+
+def _frame_expectations(
+    case: dict[str, Any],
+    profile: DeviceProfile,
+    ports: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    raw = case.get("expect_frames") or []
+    if not isinstance(raw, list):
+        raise SystemExit(f"expect_frames must be a list in case {case.get('case_id')}")
+    if not raw:
+        return []
+    if not ports:
+        raise SystemExit("BLOCKED_PROFILE_FRAME_INCOMPLETE: case declares expect_frames but profile has no role=protocol port")
+    by_role = {str(item.get("role") or ""): item for item in ports}
+    expectations: list[dict[str, Any]] = []
+    for position, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise SystemExit(f"expect_frames[{position}] must be an object")
+        role = str(item.get("role") or "protocol")
+        port = by_role.get(role)
+        if port is None:
+            raise SystemExit(f"expect_frames[{position}] references unknown protocol role: {role}")
+        spec = protocol_frames.parse_frame_spec(port.get("frame") or {})
+        prefix = str(item.get("prefix") or "").replace(" ", "").replace(":", "").upper()
+        if prefix and prefix != spec.prefix_hex:
+            raise SystemExit(f"expect_frames[{position}].prefix {prefix} != profile frame prefix {spec.prefix_hex}")
+        try:
+            index = int(item.get("index"))
+        except (TypeError, ValueError) as error:
+            raise SystemExit(f"expect_frames[{position}].index must be an integer") from error
+        if index < 0 or index > 255:
+            raise SystemExit(f"expect_frames[{position}].index must be 0..255")
+        window_start = float(item.get("window_start_s", 0) or 0)
+        window = float(item.get("window_s", 6) or 0)
+        min_count = int(item.get("min_count", 1) or 1)
+        if window_start < 0 or window <= 0 or min_count < 1:
+            raise SystemExit(f"expect_frames[{position}] needs window_start_s>=0, window_s>0, min_count>=1")
+        expectations.append({
+            "role": role,
+            "spec": spec,
+            "index": index,
+            "window_start_s": window_start,
+            "window_s": window,
+            "min_count": min_count,
+        })
+    return expectations
 
 
 def _resolve_port(args: argparse.Namespace, profile: DeviceProfile, role: str) -> tuple[str, int]:
@@ -155,6 +211,13 @@ def run(args: argparse.Namespace) -> int:
     log_port, log_baud = _resolve_port(args, profile, args.port_role)
     if not log_port:
         raise SystemExit("empty log port")
+    protocol_specs: list[tuple[dict[str, Any], PortSpec]] = []
+    for item in _protocol_ports(profile):
+        role = str(item.get("role"))
+        port, baud = _resolve_port(args, profile, role)
+        if not port:
+            raise SystemExit(f"BLOCKED_PROFILE_FRAME_INCOMPLETE: protocol role {role} has no port; pass --port {role}=COMx")
+        protocol_specs.append((item, PortSpec(port, baud, role=role)))
     wake_audio = audio_dir / args.wake_audio
     if not wake_audio.is_file():
         raise SystemExit(f"wake audio not found: {wake_audio}")
@@ -168,7 +231,10 @@ def run(args: argparse.Namespace) -> int:
     )
     _log(f"run dir: {arts.run_dir}")
 
-    manager = SerialManager((PortSpec(log_port, log_baud, role=args.port_role),), arts)
+    manager = SerialManager(
+        (PortSpec(log_port, log_baud, role=args.port_role), *(spec for _, spec in protocol_specs)),
+        arts,
+    )
     manager.start()
     seen: set[str] = set()
     rows: list[dict[str, Any]] = []
@@ -195,6 +261,7 @@ def run(args: argparse.Namespace) -> int:
             cursor = manager.snapshot()
             runtime.play(wake_audio, case_id=case_id, spoken_text=args.wake_text, phase="wake")
             time.sleep(args.wake_gap_s)
+            command_start = time.monotonic()
             runtime.play(command_audio, case_id=case_id, spoken_text=expected, phase="command")
 
             deadline = time.monotonic() + args.finish_timeout_s
@@ -217,6 +284,66 @@ def run(args: argparse.Namespace) -> int:
                 "nlp": bool(chosen and chosen.nlp),
                 "finish": bool(chosen and (chosen.finish or chosen.offline_complete)),
             }
+            expectation_rows = _frame_expectations(case, profile, _protocol_ports(profile))
+            frame_results: list[dict[str, Any]] = []
+            for expectation in expectation_rows:
+                role = expectation["role"]
+                port_spec = next(spec for item, spec in protocol_specs if str(item.get("role")) == role)
+                events = manager.since(cursor, ports=(port_spec.port,))
+                chunks = [
+                    (event.monotonic_seconds, event.raw or event.line.encode("utf-8", "replace"))
+                    for event in events
+                ]
+                counted = protocol_frames.count_in_window(
+                    chunks,
+                    expectation["spec"],
+                    index=expectation["index"],
+                    window_start_s=expectation["window_start_s"],
+                    window_s=expectation["window_s"],
+                    base_s=command_start,
+                )
+                count = int(counted["count"])
+                expected_count = int(expectation["min_count"])
+                frames_ok = count >= expected_count
+                window_text = f"{expectation['window_start_s']}-{expectation['window_start_s'] + expectation['window_s']}"
+                arts.emit(
+                    "FRAME",
+                    level="INFO" if frames_ok else "ERROR",
+                    message=(
+                        f"FRAME role={role} idx={expectation['index']:02d} count={count} "
+                        f"expected={expected_count} window={window_text} frames_ok={frames_ok}"
+                    ),
+                    task_log=True,
+                    case_id=case_id,
+                    port_role=f"{role}/{port_spec.port}",
+                    status="PASS" if frames_ok else "FAIL",
+                    role=role,
+                    index=expectation["index"],
+                    count=count,
+                    min_count=expected_count,
+                    window_start_s=expectation["window_start_s"],
+                    window_s=expectation["window_s"],
+                    frames_ok=frames_ok,
+                )
+                arts.add_check(
+                    case_id,
+                    f"frame:{role}:{expectation['index']}",
+                    "PASS" if frames_ok else "FAIL",
+                    reason="" if frames_ok else f"count={count} expected>={expected_count}",
+                    role=role,
+                    index=expectation["index"],
+                    count=count,
+                    min_count=expected_count,
+                )
+                frame_results.append({
+                    "role": role,
+                    "index": expectation["index"],
+                    "count": count,
+                    "expected": expected_count,
+                    "ok": frames_ok,
+                })
+            if expectation_rows:
+                checks["frames"] = all(item["ok"] for item in frame_results)
             if index_state.wake:
                 arts.timeline_fact(case_id, "WAKE", index_state.wake, tag="DEVICE", port=log_port, role="ap")
             if chosen and chosen.asr and chosen.offline:
@@ -247,6 +374,10 @@ def run(args: argparse.Namespace) -> int:
                     "expect_keyword": expect_keyword,
                     "sid": sid,
                     "sessions": [session.to_dict() for session in index_state.sessions],
+                    "frames_expected": sum(item["expected"] for item in frame_results) if expectation_rows else "",
+                    "frames_seen": sum(item["count"] for item in frame_results) if expectation_rows else "",
+                    "frames_ok": str(checks["frames"]).lower() if expectation_rows else "",
+                    "frames": frame_results,
                 },
             ))
             rows.append({"case_id": case_id, "ok": ok, "checks": checks, "sid": sid})

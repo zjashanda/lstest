@@ -73,6 +73,7 @@ class SerialEvent:
     timestamp: str
     monotonic_seconds: float
     line: str
+    raw: bytes = b""
 
 
 class SerialManager:
@@ -214,7 +215,7 @@ class SerialManager:
                         continue
                     self.cursors[spec.port] += 1
                     timestamp = now_log()
-                    event = SerialEvent(spec.port, role, self.cursors[spec.port], timestamp, time.monotonic(), text)
+                    event = SerialEvent(spec.port, role, self.cursors[spec.port], timestamp, time.monotonic(), text, raw)
                     with self._events_lock:
                         events = self.events[spec.port]
                         if events.maxlen is not None and len(events) >= events.maxlen:

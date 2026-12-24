@@ -29,6 +29,7 @@ result/
   `SYSTEM/CASE/ACTION/COMMAND/DEVICE/ONLINE/PLAYER/ERROR/RESULT/SUMMARY`。
 - 设备原始行只进 `serial_logs/`；烧录 stdout 只进 `burn_logs/`；二者不得混入 `tool.log`。
 - `cases.csv`、`results.csv` 必须使用 `TaskArtifacts.CASE_FIELDS` / `RESULT_FIELDS`，禁止项目自加列；项目差异写入 `facts_json` 或 profile 扩展。
+- 协议帧断言使用标准三列 `frames_expected/frames_seen/frames_ok`（追加在 `facts_json` 之后）；没有 `expect_frames` 的用例三列必须为空。`tool.log` 用 `[DEVICE] FRAME role=... idx=... count=... expected=... window=... frames_ok=...` 记录，不新增标签。
 - `task.json` 的 `layout` 为 `v4-run`；`artifacts` 每项固定
   `path` / `bytes` / `sha256`，不登记自身。时间字段统一北京时间、无时区后缀。
 
