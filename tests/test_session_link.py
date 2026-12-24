@@ -56,6 +56,62 @@ class SessionLinkTest(unittest.TestCase):
         self.assertEqual(index.unseen({"00000015-0000-4015-8000-001500000015"})[0].asr, "关闭窗帘")
 
 
+VENUS_PROFILE = Path(__file__).resolve().parents[1] / "profiles" / "venusws63" / "profile.json"
+
+
+class OfflineSessionTest(unittest.TestCase):
+    """Offline firmware path: no sid, no online ASR, no finish event."""
+
+    LINES = [
+        "[D][evs_event # algo] Pre Wakeup: xiao mei xiao mei",
+        "[I][evs_event # client] wakeup_callback, keyword: xiao mei xiao mei",
+        'algo info: {"rlt":[{"keyword":"xiao mei xiao mei","intent":"xiao mei xiao mei","nRltIdx":0,"bMain":1}]}',
+        'algo info: {"rlt":[{"keyword":"kong tiao kai ji","intent":"kong tiao kai ji","nRltIdx":1,"bMain":0}]}',
+        "[B][evs_event # soundplayer] offline_tts_callbak, tts: 3 133 43 12 ",
+    ]
+
+    def _index(self) -> SessionIndex:
+        profile = DeviceProfile.load(str(VENUS_PROFILE))
+        facts = []
+        for line in self.LINES:
+            facts.extend(profile.extract_facts(RawLogRecord(text=line, source="ap", port="COM10", role="ap")))
+        index = SessionIndex()
+        index.ingest(facts)
+        return index
+
+    def test_one_wake_opens_one_offline_session(self) -> None:
+        index = self._index()
+        self.assertEqual([session.sid for session in index.sessions], ["offline-1"])
+        session = index.sessions[0]
+        self.assertTrue(session.offline)
+        self.assertTrue(session.nlp)
+        self.assertTrue(session.tts)
+        self.assertTrue(session.offline_complete)
+        self.assertFalse(session.finish)
+
+    def test_pinyin_keyword_matches_expect_keyword(self) -> None:
+        session = self._index().sessions[0]
+        self.assertTrue(session.matched_keyword("kong tiao kai ji"))
+        self.assertTrue(session.matched_keyword("kongtiaokaiji"))
+        self.assertFalse(session.matched_keyword("da kai kong tiao"))
+        self.assertFalse(session.matched_keyword(""))
+
+    def test_offline_session_passes_five_checks_without_finish_event(self) -> None:
+        report = self._index().evaluate("kong tiao kai ji")
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["checks"]["wake"])
+        self.assertTrue(report["checks"]["finish"])
+
+    def test_two_wakes_stay_separate(self) -> None:
+        profile = DeviceProfile.load(str(VENUS_PROFILE))
+        facts = []
+        for line in self.LINES + self.LINES:
+            facts.extend(profile.extract_facts(RawLogRecord(text=line, source="ap", port="COM10", role="ap")))
+        index = SessionIndex()
+        index.ingest(facts)
+        self.assertEqual([session.sid for session in index.sessions], ["offline-1", "offline-2"])
+
+
 class DooyaProfileTest(unittest.TestCase):
     def test_profile_loads_as_formal(self) -> None:
         profile = DeviceProfile.load(str(PROFILE_DIR / "profile.json"))

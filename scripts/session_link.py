@@ -26,6 +26,8 @@ from typing import Iterable, Iterator, Mapping, Sequence
 
 SID_PATTERN = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
+OFFLINE_KEYS = frozenset({"OFFLINE_ASR", "OFFLINE_INTENT"})
+
 
 def flatten_serial(text: str) -> str:
     """Remove line breaks so a JSON object split by the capture layer is whole."""
@@ -77,6 +79,8 @@ class VoiceSession:
     nlp: bool = False
     tts: bool = False
     finish: bool = False
+    offline: bool = False
+    keywords: list[str] = field(default_factory=list)
 
     @property
     def asr(self) -> str:
@@ -92,7 +96,28 @@ class VoiceSession:
 
     def matched(self, expected: str) -> bool:
         wanted = normalize_text(expected)
-        return bool(wanted) and wanted in self.asr
+        if not wanted:
+            return False
+        if wanted in self.asr:
+            return True
+        return any(wanted in normalize_text(item) for item in self.keywords)
+
+    def matched_keyword(self, expect: str) -> bool:
+        """Match a device-native keyword/intent (for example pinyin) declared by the case.
+
+        Offline recognition reports ``keyword``/``intent`` in the firmware's own
+        orthography, so comparing them against the Chinese utterance text is
+        meaningless.  Cases declare ``expect_keyword`` instead.
+        """
+        wanted = normalize_text(expect)
+        if not wanted:
+            return False
+        return any(wanted == normalize_text(item) for item in self.keywords)
+
+    @property
+    def offline_complete(self) -> bool:
+        """Offline firmware emits no finish event; intent plus tts is terminal."""
+        return bool(self.offline and self.nlp and self.tts)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -102,6 +127,8 @@ class VoiceSession:
             "nlp": self.nlp,
             "tts": self.tts,
             "finish": self.finish,
+            "offline": self.offline,
+            "keywords": list(self.keywords),
         }
 
 
@@ -112,6 +139,10 @@ class SessionIndex:
         self._sessions: dict[str, VoiceSession] = {}
         self._order: list[str] = []
         self._current = ""
+        self._offline_seq = 0
+        self._offline_sid = ""
+        self._offline_used = False
+        self._offline_active = False
         self.wake = ""
 
     def ingest(self, facts: Iterable[object]) -> None:
@@ -121,10 +152,20 @@ class SessionIndex:
             identity = str(getattr(fact, "identity", "") or "").strip()
             if key == "WAKE":
                 self.wake = value or "wake"
+                self._note_wake()
                 continue
             if identity:
                 self._current = identity
-            sid = identity or self._current
+            if key in OFFLINE_KEYS:
+                if not self._offline_sid:
+                    self._note_wake()
+                sid = identity or self._offline_sid
+                self._offline_used = True
+                self._offline_active = True
+            elif not identity and self._offline_active and self._offline_sid:
+                sid = self._offline_sid
+            else:
+                sid = identity or self._current
             if not sid:
                 continue
             session = self._sessions.get(sid)
@@ -134,12 +175,34 @@ class SessionIndex:
                 self._order.append(sid)
             if key == "ONLINE_ASR":
                 session.iat.append(value)
+            elif key == "OFFLINE_ASR":
+                session.offline = True
+                session.iat.append(value)
+                if value:
+                    session.keywords.append(value)
             elif key == "ONLINE_INTENT":
                 session.nlp = True
+            elif key == "OFFLINE_INTENT":
+                session.offline = True
+                session.nlp = True
+                if value:
+                    session.keywords.append(value)
             elif key == "PLAYER":
                 session.tts = True
             elif key == "COMMAND_ACK" and value.lower() == "finish":
                 session.finish = True
+
+    def _note_wake(self) -> None:
+        """Open a new offline session unless the current one has no facts yet.
+
+        One wake emits two wake markers on the real bench (``Pre Wakeup`` and
+        ``wakeup_callback``); they must not split the command into two sessions.
+        """
+        if not self._offline_sid or self._offline_used:
+            self._offline_seq += 1
+            self._offline_sid = "offline-%d" % self._offline_seq
+            self._offline_used = False
+            self._offline_active = False
 
     @property
     def sessions(self) -> list[VoiceSession]:
@@ -168,7 +231,7 @@ class SessionIndex:
             "asr": bool(session and session.matched(expected)),
             "tts": bool(session and session.tts),
             "nlp": bool(session and session.nlp),
-            "finish": bool(session and session.finish),
+            "finish": bool(session and (session.finish or session.offline_complete)),
         }
         return {
             "checks": checks,

@@ -27,6 +27,7 @@ EVENT_REGISTRY: Mapping[str, Mapping[str, str]] = {
     "online_request": {"key": "REQUEST_ID", "tag": "ONLINE", "label": "在线请求"},
     "online_response": {"key": "RESPONSE_ID", "tag": "ONLINE", "label": "在线响应"},
     "online_result": {"key": "ONLINE_ASR", "tag": "ONLINE", "label": "在线"},
+    "offline_intent": {"key": "OFFLINE_INTENT", "tag": "DEVICE", "label": "离线意图"},
     "online_intent": {"key": "ONLINE_INTENT", "tag": "ONLINE", "label": "在线意图"},
     "player_url": {"key": "PLAY_URL", "tag": "PLAYER", "label": "播放地址"},
     "player_id": {"key": "DEVICE_BROADCAST_ID", "tag": "PLAYER", "label": "设备播报"},

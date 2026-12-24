@@ -181,6 +181,7 @@ def run(args: argparse.Namespace) -> int:
         for index, case in enumerate(cases, 1):
             case_id = str(case.get("case_id") or f"case_{index}")
             expected = str(case.get("expected") or "")
+            expect_keyword = str(case.get("expect_keyword") or case.get("expect_intent") or "")
             command_audio = audio_dir / str(case.get("audio") or "")
             if not command_audio.is_file():
                 raise SystemExit(f"command audio not found: {command_audio}")
@@ -211,14 +212,16 @@ def run(args: argparse.Namespace) -> int:
 
             checks = {
                 "wake": bool(index_state.wake),
-                "asr": bool(chosen and chosen.matched(expected)),
+                "asr": bool(chosen and (chosen.matched(expected) or chosen.matched_keyword(expect_keyword))),
                 "tts": bool(chosen and chosen.tts),
                 "nlp": bool(chosen and chosen.nlp),
-                "finish": bool(chosen and chosen.finish),
+                "finish": bool(chosen and (chosen.finish or chosen.offline_complete)),
             }
             if index_state.wake:
                 arts.timeline_fact(case_id, "WAKE", index_state.wake, tag="DEVICE", port=log_port, role="ap")
-            if chosen and chosen.asr:
+            if chosen and chosen.asr and chosen.offline:
+                arts.timeline_fact(case_id, "OFFLINE_ASR", chosen.asr, tag="DEVICE", port=log_port, role="ap")
+            elif chosen and chosen.asr:
                 arts.timeline_fact(case_id, "ONLINE_ASR", chosen.asr, tag="ONLINE", port=log_port, role="ap")
             if chosen and chosen.tts:
                 arts.timeline_fact(case_id, "PLAYER", "tts", tag="PLAYER", port=log_port, role="ap")
@@ -228,6 +231,7 @@ def run(args: argparse.Namespace) -> int:
             sid = chosen.sid if chosen else ""
             reason = (
                 f"asr={chosen.asr if chosen else ''!r} expected~{expected} "
+                f"offline={bool(chosen and chosen.offline)} "
                 f"wake={checks['wake']} tts={checks['tts']} nlp={checks['nlp']} "
                 f"finish={checks['finish']} sid={sid[:13]}"
             )
@@ -239,6 +243,8 @@ def run(args: argparse.Namespace) -> int:
                 facts={
                     "expected": expected,
                     "asr": chosen.asr if chosen else "",
+                    "offline": bool(chosen and chosen.offline),
+                    "expect_keyword": expect_keyword,
                     "sid": sid,
                     "sessions": [session.to_dict() for session in index_state.sessions],
                 },
