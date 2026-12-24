@@ -96,6 +96,16 @@ class OfflineSessionTest(unittest.TestCase):
         self.assertFalse(session.matched_keyword("da kai kong tiao"))
         self.assertFalse(session.matched_keyword(""))
 
+    def test_callback_marker_carries_keyword_and_intent(self) -> None:
+        profile = DeviceProfile.load(str(VENUS_PROFILE))
+        facts = profile.extract_facts(RawLogRecord(
+            text="[I][evs_event # client] offline_asr_callbak, keyword: kong tiao kai ji, intent: kong tiao kai ji",
+            source="ap", port="COM10", role="ap",
+        ))
+        pairs = {(fact.key, fact.presentation_value) for fact in facts}
+        self.assertIn(("OFFLINE_ASR", "kong tiao kai ji"), pairs)
+        self.assertIn(("OFFLINE_INTENT", "kong tiao kai ji"), pairs)
+
     def test_offline_session_passes_five_checks_without_finish_event(self) -> None:
         report = self._index().evaluate("kong tiao kai ji")
         self.assertTrue(report["ok"], report)

@@ -181,126 +181,212 @@
         ]
       }
     },
-      {
-        "rule_id": "venusws63-offline-command-keyword",
-        "event_type": "offline_result",
-        "sources": {
-          "sources": [
-            "ap"
-          ]
-        },
-        "regex": "\"keyword\":\"(?P<keyword>[^\"]+)\",\"intent\":\"(?P<intent>[^\"]+)\"[^}]*?\"bMain\":0",
-        "presentation_capture": "keyword",
-        "stage": "command",
-        "correlation": {},
-        "mirror_policy": "distinct",
-        "required_for": [
-          "command"
+    {
+      "rule_id": "venusws63-offline-asr-callback",
+      "event_type": "offline_result",
+      "sources": {
+        "sources": [
+          "ap"
+        ]
+      },
+      "regex": "offline_asr_callbak,\\s*keyword:\\s*(?P<keyword>[^,\\r\\n]+?)\\s*,\\s*intent:\\s*(?P<intent>[^,\\r\\n]+)",
+      "presentation_capture": "keyword",
+      "stage": "command",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": [
+        "command"
+      ],
+      "empty_placeholder": "",
+      "notes": "Primary offline marker: one line per recognition. Preferred over the algo-info JSON because a capture split can break the JSON form.",
+      "fixtures": {
+        "positive": [
+          {
+            "text": "[I][evs_event # client] offline_asr_callbak, keyword: kong tiao kai ji, intent: kong tiao kai ji",
+            "source": "ap",
+            "presentation": "kong tiao kai ji"
+          }
         ],
-        "empty_placeholder": "",
-        "notes": "Offline recognition: one algo info JSON per pass. bMain=0 is the command pass, bMain=1 is the wake pass, and [^}] keeps the match inside one object so a wake keyword can never pair with a command object.",
-        "fixtures": {
-          "positive": [
-            {
-              "text": "algo info: {\"rlt\":[{\"keyword\":\"kong tiao kai ji\",\"intent\":\"kong tiao kai ji\",\"nRltIdx\":3,\"bMain\":0}]}",
-              "source": "ap",
-              "presentation": "kong tiao kai ji"
-            }
-          ],
-          "negative": [
-            {
-              "text": "algo info: {\"rlt\":[{\"keyword\":\"xiao mei xiao mei\",\"intent\":\"xiao mei xiao mei\",\"nRltIdx\":0,\"bMain\":1}]}",
-              "source": "ap"
-            }
-          ]
-        }
+        "negative": [
+          {
+            "text": "[I][evs_event # client] offline_asr_callbak, keyword: kong tiao kai ji",
+            "source": "ap"
+          }
+        ]
+      }
+    },
+    {
+      "rule_id": "venusws63-offline-asr-callback-intent",
+      "event_type": "offline_intent",
+      "sources": {
+        "sources": [
+          "ap"
+        ]
       },
-      {
-        "rule_id": "venusws63-offline-command-intent",
-        "event_type": "offline_intent",
-        "sources": {
-          "sources": [
-            "ap"
-          ]
-        },
-        "regex": "\"keyword\":\"(?P<keyword>[^\"]+)\",\"intent\":\"(?P<intent>[^\"]+)\"[^}]*?\"bMain\":0",
-        "presentation_capture": "intent",
-        "stage": "command",
-        "correlation": {},
-        "mirror_policy": "distinct",
-        "required_for": [
-          "command"
+      "regex": "offline_asr_callbak,\\s*keyword:\\s*(?P<keyword>[^,\\r\\n]+?)\\s*,\\s*intent:\\s*(?P<intent>[^,\\r\\n]+)",
+      "presentation_capture": "intent",
+      "stage": "command",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": [
+        "command"
+      ],
+      "empty_placeholder": "",
+      "notes": "Intent half of the offline marker; offline firmware reports intent equal to the keyword it executed.",
+      "fixtures": {
+        "positive": [
+          {
+            "text": "[I][evs_event # client] offline_asr_callbak, keyword: kong tiao kai ji, intent: kong tiao kai ji",
+            "source": "ap",
+            "presentation": "kong tiao kai ji"
+          }
         ],
-        "empty_placeholder": "",
-        "notes": "Same JSON as the keyword rule; offline firmware reports intent equal to the keyword, which is what the device executes.",
-        "fixtures": {
-          "positive": [
-            {
-              "text": "algo info: {\"rlt\":[{\"keyword\":\"kong tiao kai ji\",\"intent\":\"kong tiao kai ji\",\"nRltIdx\":3,\"bMain\":0}]}",
-              "source": "ap",
-              "presentation": "kong tiao kai ji"
-            }
-          ],
-          "negative": [
-            {
-              "text": "algo info: {\"rlt\":[{\"keyword\":\"xiao mei xiao mei\",\"intent\":\"xiao mei xiao mei\",\"nRltIdx\":0,\"bMain\":1}]}",
-              "source": "ap"
-            }
-          ]
-        }
+        "negative": [
+          {
+            "text": "[I][evs_event # client] offline_asr_callbak, keyword: kong tiao kai ji",
+            "source": "ap"
+          }
+        ]
+      }
+    },
+    {
+      "rule_id": "venusws63-offline-command-keyword",
+      "event_type": "offline_result",
+      "sources": {
+        "sources": [
+          "ap"
+        ]
       },
-      {
-        "rule_id": "venusws63-offline-tts-callback",
-        "event_type": "player_state",
-        "sources": {
-          "sources": [
-            "ap"
-          ]
-        },
-        "regex": "offline_tts_callbak,\\s*tts:\\s*(?P<state>[0-9 ]*[0-9])\\s*$",
-        "presentation_capture": "state",
-        "stage": "player",
-        "correlation": {},
-        "mirror_policy": "distinct",
-        "required_for": [],
-        "empty_placeholder": "",
-        "state_class": "active",
-        "render_policy": "all",
-        "notes": "Offline TTS playback callback (soundplayer); proves the device answered the recognised command without cloud TTS.",
-        "fixtures": {
-          "positive": [
-            {
-              "text": "[B][evs_event # soundplayer] offline_tts_callbak, tts: 3 133 43 12 ",
-              "source": "ap",
-              "presentation": "3 133 43 12"
-            }
-          ],
-          "negative": [
-            {
-              "text": "[D][evs_event # soundplayer] stop, cur state 6",
-              "source": "ap"
-            }
-          ]
-        }
+      "regex": "\"keyword\":\"(?P<keyword>[^\"]+)\",\"intent\":\"(?P<intent>[^\"]+)\"[^}]*?\"bMain\":0",
+      "presentation_capture": "keyword",
+      "stage": "command",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": [
+        "command"
+      ],
+      "empty_placeholder": "",
+      "notes": "Offline recognition: one algo info JSON per pass. bMain=0 is the command pass, bMain=1 is the wake pass, and [^}] keeps the match inside one object so a wake keyword can never pair with a command object.",
+      "fixtures": {
+        "positive": [
+          {
+            "text": "algo info: {\"rlt\":[{\"keyword\":\"kong tiao kai ji\",\"intent\":\"kong tiao kai ji\",\"nRltIdx\":3,\"bMain\":0}]}",
+            "source": "ap",
+            "presentation": "kong tiao kai ji"
+          }
+        ],
+        "negative": [
+          {
+            "text": "algo info: {\"rlt\":[{\"keyword\":\"xiao mei xiao mei\",\"intent\":\"xiao mei xiao mei\",\"nRltIdx\":0,\"bMain\":1}]}",
+            "source": "ap"
+          }
+        ]
+      }
+    },
+    {
+      "rule_id": "venusws63-offline-command-intent",
+      "event_type": "offline_intent",
+      "sources": {
+        "sources": [
+          "ap"
+        ]
       },
+      "regex": "\"keyword\":\"(?P<keyword>[^\"]+)\",\"intent\":\"(?P<intent>[^\"]+)\"[^}]*?\"bMain\":0",
+      "presentation_capture": "intent",
+      "stage": "command",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": [
+        "command"
+      ],
+      "empty_placeholder": "",
+      "notes": "Same JSON as the keyword rule; offline firmware reports intent equal to the keyword, which is what the device executes.",
+      "fixtures": {
+        "positive": [
+          {
+            "text": "algo info: {\"rlt\":[{\"keyword\":\"kong tiao kai ji\",\"intent\":\"kong tiao kai ji\",\"nRltIdx\":3,\"bMain\":0}]}",
+            "source": "ap",
+            "presentation": "kong tiao kai ji"
+          }
+        ],
+        "negative": [
+          {
+            "text": "algo info: {\"rlt\":[{\"keyword\":\"xiao mei xiao mei\",\"intent\":\"xiao mei xiao mei\",\"nRltIdx\":0,\"bMain\":1}]}",
+            "source": "ap"
+          }
+        ]
+      }
+    },
+    {
+      "rule_id": "venusws63-offline-tts-callback",
+      "event_type": "player_state",
+      "sources": {
+        "sources": [
+          "ap"
+        ]
+      },
+      "regex": "offline_tts_callbak,\\s*tts:\\s*(?P<state>[0-9 ]*[0-9])\\s*$",
+      "presentation_capture": "state",
+      "stage": "player",
+      "correlation": {},
+      "mirror_policy": "distinct",
+      "required_for": [],
+      "empty_placeholder": "",
+      "state_class": "active",
+      "render_policy": "all",
+      "notes": "Offline TTS playback callback (soundplayer); proves the device answered the recognised command without cloud TTS.",
+      "fixtures": {
+        "positive": [
+          {
+            "text": "[B][evs_event # soundplayer] offline_tts_callbak, tts: 3 133 43 12 ",
+            "source": "ap",
+            "presentation": "3 133 43 12"
+          }
+        ],
+        "negative": [
+          {
+            "text": "[D][evs_event # soundplayer] stop, cur state 6",
+            "source": "ap"
+          }
+        ]
+      }
+    },
     {
       "rule_id": "venusws63-midea-device-control",
       "event_type": "command_ack",
-      "sources": {"sources": ["ap", "upper"]},
+      "sources": {
+        "sources": [
+          "ap",
+          "upper"
+        ]
+      },
       "regex": "mideaSkillId\"?\\s*:\\s*\"?(?P<skill>DeviceControl)",
       "presentation_capture": "skill",
       "stage": "command",
       "correlation": {},
       "mirror_policy": "distinct",
-      "required_for": ["command"],
+      "required_for": [
+        "command"
+      ],
       "empty_placeholder": "",
       "fixtures": {
         "positive": [
-          {"text": "\"mideaSkillId\":\"DeviceControl\"", "source": "upper", "presentation": "DeviceControl"},
-          {"text": "mideaSkillId: DeviceControl", "source": "ap", "presentation": "DeviceControl"}
+          {
+            "text": "\"mideaSkillId\":\"DeviceControl\"",
+            "source": "upper",
+            "presentation": "DeviceControl"
+          },
+          {
+            "text": "mideaSkillId: DeviceControl",
+            "source": "ap",
+            "presentation": "DeviceControl"
+          }
         ],
         "negative": [
-          {"text": "\"mideaSkillId\":\"OtherSkill\"", "source": "upper"}
+          {
+            "text": "\"mideaSkillId\":\"OtherSkill\"",
+            "source": "upper"
+          }
         ]
       }
     },
