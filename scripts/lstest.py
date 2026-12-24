@@ -298,6 +298,22 @@ def parser() -> argparse.ArgumentParser:
     ota.add_argument("--session-file", type=Path, default=None)
     ota.add_argument("--hardware", action="store_true", help="open serial ports and drive the device")
     voice = sub.add_parser("voice", help="profile-driven voice interaction run (wake + command + sid link)")
+    burn = sub.add_parser("burn", help="run an external burn tool under lstest custody (log + markers + verdict)")
+    burn.add_argument("--tool", required=True, help="burn tool executable (path on this node)")
+    burn.add_argument("--arg", dest="burn_args", action="append", default=[], help="tool argument (repeatable)")
+    burn.add_argument("--task-root", type=Path, required=True, help="task result root, e.g. <task>/result")
+    burn.add_argument("--task-id", required=True)
+    burn.add_argument("--case-id", default="burn")
+    burn.add_argument("--marker", action="append", default=[], help="required success marker (repeatable / comma separated)")
+    burn.add_argument("--forbidden", action="append", default=[], help="marker that must NOT appear")
+    burn.add_argument("--allow-exit", type=int, action="append", default=[0], help="accepted exit code (repeatable)")
+    burn.add_argument("--timeout", type=float, default=900.0)
+    burn.add_argument("--cwd", type=Path, default=None)
+    burn.add_argument("--env", dest="burn_env", action="append", default=[], help="KEY=VALUE (repeatable)")
+    burn.add_argument("--port-label", default="burn_tool", help="label used for burn_logs file naming")
+    burn.add_argument("--run-dir", type=Path, default=None, help="attach to an existing run dir (owner finalizes)")
+    burn.add_argument("--dry-run", action="store_true")
+    burn.add_argument("--json", action="store_true")
     voice.add_argument("--profile", type=Path, required=True)
     voice.add_argument("--cases", type=Path, required=True)
     voice.add_argument("--audio-dir", type=Path, required=True)
@@ -608,6 +624,33 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
             return 0 if str(payload.get("status")) in {"PASS", "EXPECTED"} else 2
+        if args.command == "burn":
+            try:
+                from .burn import BurnBlocked, parse_env, run_burn
+            except ImportError:
+                from burn import BurnBlocked, parse_env, run_burn
+            try:
+                payload = run_burn(
+                    tool=args.tool,
+                    tool_args=args.burn_args,
+                    task_root=args.task_root,
+                    task_id=args.task_id,
+                    case_id=args.case_id,
+                    markers=args.marker,
+                    forbidden=args.forbidden,
+                    allow_exit_codes=args.allow_exit,
+                    timeout=args.timeout,
+                    cwd=args.cwd,
+                    env=parse_env(args.burn_env),
+                    port_label=args.port_label,
+                    run_dir=args.run_dir,
+                    dry_run=args.dry_run,
+                )
+            except BurnBlocked as error:
+                print(json.dumps(error.to_dict(), ensure_ascii=False, indent=2))
+                return 2
+            print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+            return 0 if payload.get("ok") else 2
         if args.command == "voice":
             try:
                 from .voice import run as run_voice
