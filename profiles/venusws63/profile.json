@@ -45,7 +45,7 @@
     {
       "command": "flash.setloglev 4",
       "roles": ["ap", "csk"],
-      "evidence_patterns": ["setloglev", "logLevel", "log level", "recv log level"],
+      "evidence_patterns": ["log_lev", "logLevel", "log level", "recv log level", "set log level"],
       "timeout_s": 6.0,
       "retries": 1
     }
