@@ -7,7 +7,9 @@
       "role": "ap",
       "port": "COM14",
       "baudrate": 921600,
-      "read_only": true,
+      "read_only": false,
+      "write_policy": "allowlist",
+      "aliases": ["csk", "venusa"],
       "capabilities": ["serial_log", "wake_marker", "asr_marker", "tts_marker"]
     },
     {
@@ -39,7 +41,16 @@
     "stable_for_s": 3.0,
     "stop_on_failure": false
   },
-  "commands": [],
+  "commands": [
+    {
+      "command": "flash.setloglev 4",
+      "roles": ["ap", "csk"],
+      "evidence_patterns": ["setloglev", "logLevel", "log level", "recv log level"],
+      "timeout_s": 6.0,
+      "retries": 1
+    }
+  ],
+  "init_commands": ["flash.setloglev 4"],
   "coverage_policy": {
     "roles": {
       "full": ["ap", "upper"],

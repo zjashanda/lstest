@@ -28,12 +28,14 @@ try:
     from .runtime import ScenarioRuntime
     from .serial_capture import SerialManager
     from .session_link import SessionIndex, flatten_serial, iter_json_objects
+    from .shell import ProfileCommandSender
 except ImportError:  # 直接执行
     from core import CaseResult, CaseSpec, PortSpec, TaskArtifacts  # type: ignore
     from profile import DeviceProfile, RawLogRecord  # type: ignore
     from runtime import ScenarioRuntime  # type: ignore
     from serial_capture import SerialManager  # type: ignore
     from session_link import SessionIndex, flatten_serial, iter_json_objects  # type: ignore
+    from shell import ProfileCommandSender  # type: ignore
 
 
 def _log(message: str) -> None:
@@ -49,15 +51,59 @@ def _load_cases(path: Path) -> list[dict[str, Any]]:
 
 
 def _resolve_port(args: argparse.Namespace, profile: DeviceProfile, role: str) -> tuple[str, int]:
+    ports = (profile.payload or {}).get("ports", []) or []
+    accepted: set[str] = {role}
+    for item in ports:
+        item_role = str(item.get("role") or "")
+        aliases = [str(alias) for alias in (item.get("aliases") or [])]
+        if item_role == role or role in aliases:
+            accepted.add(item_role)
+            accepted.update(aliases)
     for item in args.port or []:
         name, _, value = str(item).partition("=")
-        if name == role and value:
+        if name in accepted and value:
             return value, int(args.baudrate or 921600)
-    ports = (profile.payload or {}).get("ports", []) or []
     for item in ports:
-        if str(item.get("role")) == role:
+        if str(item.get("role")) == role or role in (item.get("aliases") or []):
             return str(item.get("port") or ""), int(item.get("baudrate") or 921600)
     raise SystemExit(f"no serial port for role {role!r}; pass --port {role}=/dev/ttyACM0")
+
+
+def _init_commands(args: argparse.Namespace, profile: DeviceProfile) -> list[str]:
+    explicit = [str(item).strip() for item in (args.init_command or []) if str(item).strip()]
+    if explicit:
+        return explicit
+    declared = (profile.payload or {}).get("init_commands", []) or []
+    if not isinstance(declared, list):
+        return []
+    return [str(item).strip() for item in declared if str(item).strip()]
+
+
+def _apply_init_commands(args, profile, arts, manager, port: str, role: str) -> list[dict[str, Any]]:
+    commands = _init_commands(args, profile)
+    if not commands:
+        arts.emit("VOICE_INIT_COMMANDS_NONE", message="profile 未声明 init_commands，本次按设备默认日志级别采集。", task_log=True)
+        return []
+    sender = ProfileCommandSender(profile, arts, manager.write, manager)
+    results: list[dict[str, Any]] = []
+    for command in commands:
+        result = sender.send(command, role=role, port=port, action_label="语音场景初始化命令")
+        results.append(result)
+        status = str(result.get("status") or "")
+        if status != "PASS":
+            detail = str(result.get("reason") or status)
+            arts.emit(
+                "VOICE_INIT_COMMAND_UNVERIFIED",
+                level="WARN",
+                message=f"初始化命令未验证通过: {command}；{detail}。后续用例按当前实际日志级别继续。",
+                task_log=True,
+                command=command,
+                status=status,
+                reason=detail,
+            )
+            if args.strict_init:
+                raise SystemExit(f"init command not verified: {command} ({status})")
+    return results
 
 
 def _wait_for(manager: SerialManager, port: str, pattern: str, timeout_s: float) -> None:
@@ -129,6 +175,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         _wait_for(manager, log_port, r"AP main loop", args.warmup_s)
         time.sleep(args.boot_settle_s)
+        _apply_init_commands(args, profile, arts, manager, log_port, args.port_role)
         runtime = ScenarioRuntime(arts, playback_device_key=args.playback_device_key)
         _log(f"playback probe: {runtime.probe().get('status')}")
         for index, case in enumerate(cases, 1):
@@ -244,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--finish-timeout-s", type=float, default=60.0)
     parser.add_argument("--warmup-s", type=float, default=10.0)
     parser.add_argument("--boot-settle-s", type=float, default=15.0)
+    parser.add_argument("--init-command", action="append", default=[], help="启动后下发的 profile 白名单命令，可重复；缺省取 profile.init_commands")
+    parser.add_argument("--strict-init", action="store_true", help="初始化命令未验证通过时直接失败")
     return run(parser.parse_args(argv))
 
 

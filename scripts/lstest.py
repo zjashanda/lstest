@@ -610,7 +610,11 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 from .voice import run as run_voice
             except ImportError:
-                from voice import run as run_voice  # type: ignore
+                try:
+                    # ??????????????????????? runtime.py ???????
+                    from lstest.scripts.voice import run as run_voice  # type: ignore
+                except ImportError:
+                    from voice import run as run_voice  # type: ignore
             return run_voice(args)
         profile = DeviceProfile.load(args.profile)
         ports = parse_ports(args.port, args.baudrate, profile) if args.port else []
