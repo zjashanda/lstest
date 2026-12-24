@@ -1,5 +1,6 @@
 ﻿#!/usr/bin/env python3
 import argparse
+import array
 import json
 import os
 import platform as host_platform
@@ -556,10 +557,88 @@ def require_ffmpeg() -> str:
     return require_executable("ffmpeg")
 
 
-def normalize_wav_python(source: Path, target: Path) -> None:
-    """把 16-bit PCM WAV 转为目标格式，避免依赖外部 ffmpeg。"""
-    import numpy as np
+_LITTLE_ENDIAN = sys.byteorder == "little"
 
+
+def _int16_array_from_little_endian(frames: bytes) -> "array.array":
+    samples = array.array("h")
+    samples.frombytes(frames)
+    if not _LITTLE_ENDIAN:
+        samples.byteswap()
+    return samples
+
+
+def _int16_array_to_little_endian_bytes(samples: "array.array") -> bytes:
+    if _LITTLE_ENDIAN:
+        return samples.tobytes()
+    swapped = array.array("h", samples)
+    swapped.byteswap()
+    return swapped.tobytes()
+
+
+def _clip_int16(value: float) -> int:
+    if value > 32767:
+        return 32767
+    if value < -32768:
+        return -32768
+    return int(value)
+
+
+def _downmix_to_mono(samples: "array.array", channels: int) -> "array.array":
+    if channels <= 1:
+        return samples
+    mono = array.array("h")
+    usable = len(samples) - (len(samples) % channels)
+    for index in range(0, usable, channels):
+        total = 0
+        for offset in range(channels):
+            total += samples[index + offset]
+        mono.append(_clip_int16(round(total / channels)))
+    return mono
+
+
+def _resample_linear(samples: "array.array", source_rate: int, target_rate: int) -> "array.array":
+    length = len(samples)
+    if length == 0:
+        raise ValueError("empty WAV")
+    if source_rate == target_rate:
+        return samples
+    new_length = max(1, int(round(length * target_rate / source_rate)))
+    last = length - 1
+    step = length / new_length
+    output = array.array("h")
+    for index in range(new_length):
+        position = index * step
+        lower = int(position)
+        if lower >= last:
+            output.append(samples[last])
+            continue
+        fraction = position - lower
+        value = samples[lower] + (samples[lower + 1] - samples[lower]) * fraction
+        output.append(_clip_int16(round(value)))
+    return output
+
+
+def _resample_mono(samples: "array.array", source_rate: int) -> "array.array":
+    if source_rate == TARGET_RATE:
+        return samples
+    try:
+        import audioop  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        return _resample_linear(samples, source_rate, TARGET_RATE)
+    converted, _ = audioop.ratecv(
+        _int16_array_to_little_endian_bytes(samples),
+        2,
+        1,
+        source_rate,
+        TARGET_RATE,
+        None,
+    )
+    return _int16_array_from_little_endian(converted)
+
+
+def normalize_wav_python(source: Path, target: Path) -> None:
+    """把 16-bit PCM WAV 转为目标格式，使用纯标准库避免依赖 numpy/ffmpeg。"""
     with wave.open(str(source), "rb") as handle:
         channels = handle.getnchannels()
         width = handle.getsampwidth()
@@ -567,40 +646,59 @@ def normalize_wav_python(source: Path, target: Path) -> None:
         frames = handle.readframes(handle.getnframes())
     if width != 2:
         raise ValueError(f"unsupported WAV sample width: {width}")
-    data = np.frombuffer(frames, dtype="<i2").astype(np.float32)
-    if channels > 1:
-        data = data.reshape(-1, channels).mean(axis=1)
-    if rate != TARGET_RATE:
-        length = len(data)
-        if length == 0:
-            raise ValueError("empty WAV")
-        duration = length / rate
-        new_length = max(1, int(round(duration * TARGET_RATE)))
-        old_pos = np.linspace(0.0, 1.0, length, endpoint=False)
-        new_pos = np.linspace(0.0, 1.0, new_length, endpoint=False)
-        data = np.interp(new_pos, old_pos, data)
-    data = np.clip(data, -32768, 32767).astype("<i2")
+
+    samples = _int16_array_from_little_endian(frames)
+    samples = _downmix_to_mono(samples, channels)
+    samples = _resample_mono(samples, rate)
+    samples = array.array("h", (_clip_int16(sample) for sample in samples))
+
     if TARGET_CHANNELS == 2:
-        output = np.column_stack([data, data])
+        output = array.array("h")
+        for sample in samples:
+            output.append(sample)
+            output.append(sample)
     elif TARGET_CHANNELS == 1:
-        output = data
+        output = samples
     else:
         raise ValueError(f"unsupported target channels: {TARGET_CHANNELS}")
+
     with wave.open(str(target), "wb") as handle:
         handle.setnchannels(TARGET_CHANNELS)
         handle.setsampwidth(2)
         handle.setframerate(TARGET_RATE)
-        handle.writeframes(output.tobytes())
+        handle.writeframes(_int16_array_to_little_endian_bytes(output))
+
+
+def _wav_is_target_format(source: Path) -> bool:
+    """判断 WAV 是否已经是目标格式，用于无损直通。"""
+    try:
+        with wave.open(str(source), "rb") as handle:
+            return (
+                handle.getnchannels() == TARGET_CHANNELS
+                and handle.getframerate() == TARGET_RATE
+                and handle.getsampwidth() == 2
+            )
+    except (wave.Error, EOFError, OSError):
+        return False
 
 
 def normalize_audio(source: Path, target: Path) -> None:
     if source.suffix.lower() == ".wav":
+        if _wav_is_target_format(source):
+            target.write_bytes(source.read_bytes())
+            return
         try:
             normalize_wav_python(source, target)
             return
         except Exception:
             pass
-    ffmpeg_bin = require_ffmpeg()
+    try:
+        ffmpeg_bin = require_ffmpeg()
+    except Exception as exc:  # ffmpeg 缺失时给出明确阻塞信息
+        raise RuntimeError(
+            "BLOCKED_PLAYBACK_NORMALIZE: cannot normalize audio; stdlib path "
+            f"failed and ffmpeg is unavailable for source={source}: {exc}"
+        ) from exc
     result = run_command(
         [
             ffmpeg_bin,
