@@ -112,7 +112,7 @@ def post_milestone(issue: str, text: str, multica: str | None) -> bool:
         res = subprocess.run(
             [exe, "issue", "comment", "add", issue, "--content", text, "--output", "json"],
             capture_output=True, text=True, timeout=120,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0,
         )
         return res.returncode == 0
     except Exception:  # noqa: BLE001 - 上报失败不影响压测
@@ -154,7 +154,7 @@ def run_round(command: Sequence[str], index: int, work_dir: Path, name: str,
             proc = subprocess.run(
                 rendered, stdout=handle, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, timeout=timeout_s or None, env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0,
             )
             return proc.returncode, log
         except subprocess.TimeoutExpired:
