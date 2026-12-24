@@ -111,7 +111,7 @@ result_layout.normalize_reference("serial_logs/a.log")   # → logs/serial/a.log
 上述函数，禁止自行拼接根目录文件名。跨仓库无法直接 import 时，读取机器可读契约：
 
 ```bash
-python -u lstest/scripts/lstest.py result schema --output result-layout.json
+python -m lstest.scripts.lstest result schema --output result-layout.json
 ```
 
 输出的 `lstest.result-manifest.v1` 文档包含 `canonical`、`root_allowed`、`reading_order`、
@@ -121,13 +121,13 @@ python -u lstest/scripts/lstest.py result schema --output result-layout.json
 
 ```bash
 # 只读审计：列出根目录越界项与建议
-python -u lstest/scripts/lstest.py result audit --run-dir <结果目录>
+python -m lstest.scripts.lstest result audit --run-dir <结果目录>
 
 # dry-run：输出 moves/conflicts/skipped，文件不动
-python -u lstest/scripts/lstest.py result migrate --run-dir <结果目录>
+python -m lstest.scripts.lstest result migrate --run-dir <结果目录>
 
 # 执行：逐个校验 SHA → 重命名 → 复核 SHA → 写 migration-manifest.json
-python -u lstest/scripts/lstest.py result migrate --run-dir <结果目录> --apply
+python -m lstest.scripts.lstest result migrate --run-dir <结果目录> --apply
 ```
 
 规则：

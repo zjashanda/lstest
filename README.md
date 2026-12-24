@@ -197,20 +197,23 @@ python -c "import lstts_core; print(lstts_core.__version__)"
 ## 常用命令
 
 ```powershell
-python -u lstest/scripts/lstest.py --help
-python -u lstest/scripts/lstest.py preflight --profile <project-profile.json>
-python -u lstest/scripts/lstest.py ota --profile profiles/venusws63/ota.json [--port control=COMx --port csk=COMx --port hisi=COMx] --env sit --break-mode 5 --rounds 1
-python -u lstest/scripts/lstest.py ota --profile profiles/venusws63/ota.json --port control=COMx --port csk=COMx --port hisi=COMx --env sit --break-mode 5 --rounds 1 --hardware --session-file <session.json> --run-dir <result-dir>
-python -u lstest/scripts/lstest.py tts --text-file utterance.txt --voice 付小春 --output audio/sample.wav
-python -u lstest/scripts/lstest.py audio scan --direction Render --json
-python -u lstest/scripts/lstest.py eventlog build --legacy <旧平铺日志> --out-dir <新结果目录> --meta <任务上下文.json> --markers <设备marker表.json> [--layout v3|v2]
-python -u lstest/scripts/lstest.py eventlog verify --run-dir <结果目录> [--check-files]
-python -u lstest/scripts/lstest.py result audit   --run-dir <结果目录>
+python -m lstest.scripts.lstest --help
+python -m lstest.scripts.lstest preflight --profile <project-profile.json>
+python -m lstest.scripts.lstest ota --profile profiles/venusws63/ota.json [--port control=COMx --port csk=COMx --port hisi=COMx] --env sit --break-mode 5 --rounds 1
+python -m lstest.scripts.lstest ota --profile profiles/venusws63/ota.json --port control=COMx --port csk=COMx --port hisi=COMx --env sit --break-mode 5 --rounds 1 --hardware --session-file <session.json> --run-dir <result-dir>
+python -m lstest.scripts.lstest tts --text-file utterance.txt --voice 付小春 --output audio/sample.wav
+python -m lstest.scripts.lstest audio scan --direction Render --json
+python -m lstest.scripts.lstest eventlog build --legacy <旧平铺日志> --out-dir <新结果目录> --meta <任务上下文.json> --markers <设备marker表.json> [--layout v3|v2]
+python -m lstest.scripts.lstest eventlog verify --run-dir <结果目录> [--check-files]
+python -m lstest.scripts.lstest result audit   --run-dir <结果目录>
 python -m lstest.scripts.finish_gate --task-dir <任务目录> --run <运行目录名> --repo-root <repos> --write
-python -u lstest/scripts/lstest.py result audit   --run-dir <结果目录>   # gate.json 写入后复验
-python -u lstest/scripts/lstest.py result migrate --run-dir <结果目录> [--apply]
-python -u lstest/scripts/lstest.py result readme  --run-dir <结果目录>
+python -m lstest.scripts.lstest result audit   --run-dir <结果目录>   # gate.json 写入后复验
+python -m lstest.scripts.lstest result migrate --run-dir <结果目录> [--apply]
+python -m lstest.scripts.lstest result readme  --run-dir <结果目录>
 ```
+
+> 入口写法统一为模块：`PYTHONPATH=<repos根> python -m lstest.scripts.lstest <命令>`。脚本路径 `python -u lstest/scripts/lstest.py <命令>` 仍兼容，但文档、SKILL 与智能体指令一律使用模块写法（PRD-0069）。
+
 
 运行全部单元测试（需要 `lstts-core` 可导入）：
 

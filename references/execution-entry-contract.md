@@ -78,7 +78,7 @@ lstest 管的不只是播放。一次正式任务里，**串口、烧录、合�
 
 ```bash
 python -m lstest.scripts.finish_gate --task-dir <任务目录> --run <运行目录名> --repo-root <repos> --write
-python -u lstest/scripts/lstest.py result audit --run-dir <结果目录>
+python -m lstest.scripts.lstest result audit --run-dir <结果目录>
 ```
 
 出现上表任一 code 时，只能先改任务实现；不得删脚本、改门禁或把证据降级成 `document` 绕过。

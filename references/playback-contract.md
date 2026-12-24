@@ -14,8 +14,8 @@
 
 允许的调试入口：
 
-- `python -u lstest/scripts/lstest.py audio scan`
-- `python -u lstest/scripts/lstest.py audio play --audio-file <wav> --device-key <key>`
+- `python -m lstest.scripts.lstest audio scan`
+- `python -m lstest.scripts.lstest audio play --audio-file <wav> --device-key <key>`
 
 这两个入口只用于设备探测、声卡路由确认和短冒烟，不能写入正式 `cases.csv` / `results.csv`，也不能作为 PASS 证据。
 

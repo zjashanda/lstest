@@ -54,10 +54,10 @@ reports/summary.md      # 人类摘要
 ## 校验
 
 ```powershell
-python -u lstest/scripts/lstest.py result audit --run-dir <run>
-python -u lstest/scripts/lstest.py eventlog verify --run-dir <run> --check-files
+python -m lstest.scripts.lstest result audit --run-dir <run>
+python -m lstest.scripts.lstest eventlog verify --run-dir <run> --check-files
 python -m lstest.scripts.finish_gate --task-dir <task> --run <run> --repo-root <repos> --write
-python -u lstest/scripts/lstest.py result audit --run-dir <run>   # gate 写入后复验
+python -m lstest.scripts.lstest result audit --run-dir <run>   # gate 写入后复验
 ```
 
 顺序固定为 `result audit -> eventlog verify -> finish_gate --write -> result audit`；

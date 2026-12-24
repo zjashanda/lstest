@@ -83,8 +83,8 @@ OTA 默认映射（profile 可用 `state_codes` 覆盖）：
 cd D:\workstation\quattro\noahsark\repos
 python -m compileall -q lstest\scripts lstest\tests
 python -m unittest discover -s lstest/tests -t . -v
-python -u lstest/scripts/lstest.py result audit --run-dir <run>
-python -u lstest/scripts/lstest.py eventlog verify --run-dir <run> --check-files
+python -m lstest.scripts.lstest result audit --run-dir <run>
+python -m lstest.scripts.lstest eventlog verify --run-dir <run> --check-files
 ```
 
 新增场景至少覆盖：正常 PASS、门禁失败、检查矩阵三处一致、证据聚合、结果审计和旧 profile 兼容。

@@ -15,7 +15,7 @@
 项目 skill 不得在适配器里重新枚举串口或写死 COM 号。端口应来自 `device-io` 产出的文档，并在无硬件 preflight 阶段传入：
 
 ```powershell
-python -u lstest/scripts/lstest.py preflight --profile <project-profile.json> --device-snapshot <device-role-map.json>
+python -m lstest.scripts.lstest preflight --profile <project-profile.json> --device-snapshot <device-role-map.json>
 ```
 
 - 接受 `ark.device-role-map.v1`（`device-io roles --save`）与 `ark.device-io.v1`（`device-io ports --out`）。
