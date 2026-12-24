@@ -60,8 +60,21 @@ class ProfileCommandSender:
         declared_roles = {str(item.get("role")): item for item in self.profile.ports if item.get("role")}
         if role and role in declared_roles:
             allowed_port = str(declared_roles[role].get("port", "")).strip()
-            if allowed_port and resolved != allowed_port:
-                raise ProfileError(f"port {resolved} does not match profile role {role}")
+            aliases = {str(alias) for alias in (declared_roles[role].get("aliases") or [])}
+            if allowed_port and resolved != allowed_port and resolved not in aliases:
+                # 运行时 --port role=COMx 覆盖是常态：profile 里的端口只是模板默认值。
+                # 只有命令规则自己钉死端口时才拒绝，避免把命令静默发错口。
+                rule_port = str(rule.get("port", "")).strip()
+                if rule_port and resolved != rule_port:
+                    raise ProfileError(f"port {resolved} does not match command rule port {rule_port}")
+                self.artifacts.emit(
+                    "SERIAL_PORT_OVERRIDE",
+                    message=f"角色 {role} 使用运行时端口 {resolved}（profile 模板 {allowed_port}）。",
+                    task_log=True,
+                    role=role,
+                    port=resolved,
+                    profile_port=allowed_port,
+                )
         return resolved
 
     def _snapshot(self, port: str) -> dict[str, int]:

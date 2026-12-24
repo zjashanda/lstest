@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from lstest.scripts.profile import DeviceProfile, ProfileError
+from lstest.scripts.shell import ProfileCommandSender
 from lstest.scripts.voice import _apply_init_commands, _init_commands, _resolve_port
 from lstest.scripts import lstest as lstest_cli
 
@@ -130,6 +131,35 @@ class VenusLogLevelInitTest(unittest.TestCase):
         help_text = buffer.getvalue()
         self.assertIn("--init-command", help_text)
         self.assertIn("--strict-init", help_text)
+
+
+class RuntimePortOverrideTest(unittest.TestCase):
+    # profile 里的 COM14 是模板默认值；台架真实端口由 --port 指定，不能因此拒发命令。
+
+    @classmethod
+    def setUpClass(cls):
+        cls.profile = DeviceProfile.load(VENUS_PROFILE)
+
+    def _sender(self, arts=None):
+        arts = arts or FakeArtifacts()
+        return ProfileCommandSender(self.profile, arts, lambda command, port: "", FakeManager()), arts
+
+    def test_runtime_port_override_is_allowed_and_recorded(self):
+        sender, arts = self._sender()
+        rule = self.profile.assert_command_allowed("flash.setloglev 4", "ap")
+        self.assertEqual(sender._resolve_port(rule, "ap", "COM10"), "COM10")
+        self.assertIn("SERIAL_PORT_OVERRIDE", arts.codes())
+
+    def test_profile_default_port_emits_no_override(self):
+        sender, arts = self._sender()
+        rule = self.profile.assert_command_allowed("flash.setloglev 4", "ap")
+        self.assertEqual(sender._resolve_port(rule, "ap", "COM14"), "COM14")
+        self.assertNotIn("SERIAL_PORT_OVERRIDE", arts.codes())
+
+    def test_rule_pinned_port_is_still_enforced(self):
+        sender, _ = self._sender()
+        with self.assertRaises(ProfileError):
+            sender._resolve_port({"command": "reboot", "port": "COM99"}, "ap", "COM10")
 
 
 if __name__ == "__main__":
