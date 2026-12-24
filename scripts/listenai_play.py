@@ -228,11 +228,97 @@ def run_command(command: List[str], *, text: bool = True) -> subprocess.Complete
     )
 
 
+TOOLS_DIR_ENV = "ARK_TOOLS_DIR"
+WORKSPACE_ROOT_ENV = "ARK_WORKSPACE_ROOT"
+
+
+def workspace_root() -> Path:
+    """节点工作区根：ARK_WORKSPACE_ROOT > Windows D:\zhsh\workspace > ~/workspace。"""
+    raw = os.environ.get(WORKSPACE_ROOT_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    if os.name == "nt":
+        if Path("D:/").exists():
+            return Path("D:/zhsh/workspace")
+        return Path.home() / "workspace"
+    return Path.home() / "workspace"
+
+
+def tools_root() -> Path:
+    raw = os.environ.get(TOOLS_DIR_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return workspace_root() / "tools"
+
+
+def tools_platform_key() -> str:
+    if os.name == "nt":
+        return "win-x64"
+    machine = (host_platform.machine() or "").lower()
+    if machine in ("x86_64", "amd64"):
+        return "linux-x64"
+    return f"linux-{machine or 'unknown'}"
+
+
+def _tool_binary_names(name: str) -> tuple[str, ...]:
+    if os.name == "nt":
+        return (f"{name}.exe", name)
+    return (name,)
+
+
+def _manifest_tool_path(name: str) -> Optional[Path]:
+    manifest = tools_root() / "manifest.json"
+    if not manifest.is_file():
+        return None
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    entry = ((payload.get("tools") or {}).get(name) or {})
+    for key in (tools_platform_key(), "win-x64" if os.name == "nt" else "linux-x64"):
+        platform_entry = entry.get(key)
+        if isinstance(platform_entry, dict):
+            rel = str(platform_entry.get("local_path") or "").strip()
+            if rel:
+                candidate = (tools_root() / rel).expanduser()
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
+def _tool_candidates(name: str) -> List[Path]:
+    root = tools_root()
+    platform_dir = root / name / tools_platform_key()
+    candidates: List[Path] = []
+    for binary in _tool_binary_names(name):
+        if platform_dir.is_dir():
+            versioned = sorted(
+                (item for item in platform_dir.iterdir() if item.is_dir()),
+                key=lambda item: item.name,
+                reverse=True,
+            )
+            for version_dir in versioned:
+                candidates.append(version_dir / binary)
+        candidates.append(platform_dir / binary)
+        candidates.append(root / name / binary)
+        candidates.append(root / binary)
+    return candidates
+
+
 def require_executable(name: str) -> str:
+    """按 tools 目录优先、PATH 兜底解析可执行文件。"""
+    manifest_path = _manifest_tool_path(name)
+    if manifest_path is not None:
+        return str(manifest_path)
+    for candidate in _tool_candidates(name):
+        if candidate.is_file():
+            return str(candidate)
     resolved = which(name)
-    if not resolved:
-        raise RuntimeError(f"{name} not found in PATH")
-    return resolved
+    if resolved:
+        return resolved
+    raise RuntimeError(
+        f"{name} not found in {tools_root()} (platform {tools_platform_key()}) or PATH"
+    )
 
 
 def parse_int(value: object) -> Optional[int]:
