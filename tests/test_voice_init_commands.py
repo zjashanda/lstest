@@ -7,12 +7,15 @@ voice 两次采集的日志可比性不一致。本测试锁定三件事：ap（
 只记 WARN 不中断用例。
 """
 
+import contextlib
+import io
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 from lstest.scripts.profile import DeviceProfile, ProfileError
 from lstest.scripts.voice import _apply_init_commands, _init_commands, _resolve_port
+from lstest.scripts import lstest as lstest_cli
 
 
 PROFILES_DIR = Path(__file__).resolve().parents[1] / "profiles"
@@ -109,6 +112,24 @@ class VenusLogLevelInitTest(unittest.TestCase):
         manager = FakeManager(lines=[])
         with self.assertRaises(SystemExit):
             _apply_init_commands(_args(strict_init=True), self.profile, arts, manager, "COM14", "ap")
+
+    def test_namespace_without_init_command_still_works(self):
+        # 旧入口（lstest.py 曾漏掉该参数）构造的 Namespace 不能把 voice 打崩
+        legacy = SimpleNamespace(port=[], baudrate=0, port_role="ap")
+        self.assertEqual(_init_commands(legacy, self.profile), ["flash.setloglev 4"])
+        arts = FakeArtifacts()
+        manager = FakeManager(lines=["recv log level 4, status 1"])
+        results = _apply_init_commands(legacy, self.profile, arts, manager, "COM14", "ap")
+        self.assertEqual(results[0].get("status"), "PASS")
+
+    def test_lstest_cli_exposes_voice_init_flags(self):
+        # -m lstest.scripts.lstest voice 与 voice.main 必须暴露同一组初始化参数
+        buffer = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buffer):
+            lstest_cli.main(["voice", "--help"])
+        help_text = buffer.getvalue()
+        self.assertIn("--init-command", help_text)
+        self.assertIn("--strict-init", help_text)
 
 
 if __name__ == "__main__":

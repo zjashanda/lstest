@@ -316,6 +316,8 @@ def parser() -> argparse.ArgumentParser:
     voice.add_argument("--finish-timeout-s", type=float, default=60.0)
     voice.add_argument("--warmup-s", type=float, default=10.0)
     voice.add_argument("--boot-settle-s", type=float, default=15.0)
+    voice.add_argument("--init-command", action="append", default=[], help="启动后下发的 profile 白名单命令，可重复；缺省取 profile.init_commands")
+    voice.add_argument("--strict-init", action="store_true", help="初始化命令未验证通过时直接失败")
     for name in ("init", "smoke"):
         command = sub.add_parser(name, help="执行基础初始化 smoke")
         command.add_argument("--profile", type=Path, required=True)

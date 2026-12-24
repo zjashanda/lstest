@@ -70,7 +70,7 @@ def _resolve_port(args: argparse.Namespace, profile: DeviceProfile, role: str) -
 
 
 def _init_commands(args: argparse.Namespace, profile: DeviceProfile) -> list[str]:
-    explicit = [str(item).strip() for item in (args.init_command or []) if str(item).strip()]
+    explicit = [str(item).strip() for item in (getattr(args, "init_command", None) or []) if str(item).strip()]
     if explicit:
         return explicit
     declared = (profile.payload or {}).get("init_commands", []) or []
@@ -101,7 +101,7 @@ def _apply_init_commands(args, profile, arts, manager, port: str, role: str) -> 
                 status=status,
                 reason=detail,
             )
-            if args.strict_init:
+            if getattr(args, "strict_init", False):
                 raise SystemExit(f"init command not verified: {command} ({status})")
     return results
 
