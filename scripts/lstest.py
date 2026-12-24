@@ -148,8 +148,27 @@ def apply_device_snapshot(
     return result
 
 
+def _version_string() -> str:
+    """Content bundles stamp ``.ark_version``; source checkouts have no git on nodes."""
+    try:
+        stamp = (PACKAGE_ROOT / ".ark_version").read_text(encoding="utf-8").strip()
+    except OSError:
+        stamp = ""
+    if not stamp:
+        try:
+            stamp = subprocess.run(
+                ["git", "-C", str(PACKAGE_ROOT), "rev-parse", "--short", "HEAD"],
+                capture_output=True, text=True, timeout=5,
+                creationflags=_no_window_flags(),
+            ).stdout.strip()
+        except Exception:  # noqa: BLE001
+            stamp = ""
+    return "lstest %s" % (stamp or "unknown")
+
+
 def parser() -> argparse.ArgumentParser:
     value = argparse.ArgumentParser(description="lstest 通用设备初始化与基础测试运行时")
+    value.add_argument("--version", action="version", version=_version_string())
     sub = value.add_subparsers(dest="command", required=True)
     list_cmd = sub.add_parser("list", help="列出公共能力")
     list_cmd.add_argument("--json", action="store_true")

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -66,7 +67,7 @@ def check_tasks() -> list[str]:
              "Get-ScheduledTask | Where-Object { $_.TaskName -match 'NoahsArk|NOAH-' } | "
              "ForEach-Object { $_.TaskName + '|' + $_.Settings.Hidden }"],
             capture_output=True, text=True, timeout=60,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except Exception as error:  # noqa: BLE001
         return [f"计划任务检查失败: {type(error).__name__}"]
